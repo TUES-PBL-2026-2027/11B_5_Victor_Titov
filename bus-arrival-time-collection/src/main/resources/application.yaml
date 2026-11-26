@@ -7,11 +7,11 @@ spring:
     username: transport
     password: transport
 
-transit-api:
-  base-url: https://example.com/api   # TODO: real transit API URL
-  collector-enabled: false            # turn on once TransitApiClient is implemented
-  poll-interval: 30s
-  stop-codes: []
+# Sofia Urban Mobility Center feeds (CC BY 4.0, no API key)
+gtfs:
+  base-url: https://gtfs.sofiatraffic.bg/api/v1
+  connect-timeout: 10s
+  read-timeout: 60s
 
 management:
   endpoints:
