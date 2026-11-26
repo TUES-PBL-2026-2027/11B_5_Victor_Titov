@@ -1,0 +1,20 @@
+spring:
+  application:
+    name: bus-arrival-time-collection
+  # Local defaults; overridden by SPRING_DATASOURCE_* env vars in Docker
+  datasource:
+    url: jdbc:postgresql://localhost:5432/transport
+    username: transport
+    password: transport
+
+transit-api:
+  base-url: https://example.com/api   # TODO: real transit API URL
+  collector-enabled: false            # turn on once TransitApiClient is implemented
+  poll-interval: 30s
+  stop-codes: []
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
