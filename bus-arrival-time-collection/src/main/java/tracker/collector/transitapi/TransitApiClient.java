@@ -6,6 +6,8 @@ import java.util.List;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import tracker.collector.line.TransportType;
+
 /** Talks to the external transit API. */
 @Component
 public class TransitApiClient {
@@ -16,16 +18,14 @@ public class TransitApiClient {
         this.restClient = builder.baseUrl(properties.baseUrl()).build();
     }
 
-    /** One expected arrival as reported by the transit API. */
-    public record Arrival(String line, OffsetDateTime expectedAt) {
+    /** A vehicle that has arrived at a stop. */
+    public record DetectedArrival(TransportType type, String line, OffsetDateTime arrivedAt) {
     }
 
-    public List<Arrival> fetchArrivals(String stopCode) {
-        // TODO: replace the path and response mapping with the real API's format, e.g.
-        // return restClient.get()
-        //         .uri("/stops/{code}/arrivals", stopCode)
-        //         .retrieve()
-        //         .body(new ParameterizedTypeReference<List<Arrival>>() {});
+    public List<DetectedArrival> fetchArrivals(short stopCode) {
+        // TODO: call the real API, e.g.
+        //   restClient.get().uri("/stops/{code}/arrivals", stopCode).retrieve().body(...)
+        // and turn its response into actual arrivals (e.g. from predictions that have expired).
         return List.of();
     }
 }

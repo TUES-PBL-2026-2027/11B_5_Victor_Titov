@@ -9,6 +9,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties("transit-api")
 public record TransitApiProperties(
         String baseUrl,
-        List<String> stopCodes,
+        List<Short> stopCodes,
         Duration pollInterval) {
 }
