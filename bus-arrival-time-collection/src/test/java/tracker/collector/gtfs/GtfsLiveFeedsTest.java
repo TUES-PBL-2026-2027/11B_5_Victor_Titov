@@ -77,8 +77,10 @@ class GtfsLiveFeedsTest {
             case GtfsRoute.BUS -> "bus"; case GtfsRoute.TROLLEYBUS -> "trolleybus"; default -> "type " + r.routeType();
         }));
         System.out.println("   stops: " + s.stops().size() + ", with a code: " + s.stops().stream().filter(st -> !st.code().isEmpty()).count());
+        System.out.println("   timetabled trips: " + s.timetable().tripCount() + ", time zone " + s.timezone());
         System.out.println("   line 11: " + s.routes().stream().filter(r -> r.shortName().equals("11")).toList());
         assertThat(s.routes()).extracting(GtfsRoute::routeType).contains(GtfsRoute.BUS, GtfsRoute.TRAM, GtfsRoute.TROLLEYBUS);
+        assertThat(s.timetable().tripCount()).isPositive();
     }
 
     private static String mode(String routeId) {

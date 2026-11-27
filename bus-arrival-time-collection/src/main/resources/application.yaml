@@ -13,6 +13,14 @@ gtfs:
   connect-timeout: 10s
   read-timeout: 60s
 
+collector:
+  enabled: true
+  poll-interval: 15s               # the live feeds refresh about every 15 seconds
+  timetable-refresh-interval: 6h   # the ~20 MB timetable can't be checked for changes, so it is re-downloaded
+  # Routes the feed files as trolleybus that actually run electric buses; stored as BUS.
+  # 60 = TB35, 73 = TB39, 74 = TB36, 123 = TB24, 288 = TB43, 801 = TB41, E186 = TB46
+  electric-bus-routes: [TB35, TB39, TB36, TB24, TB43, TB41, TB46]
+
 management:
   endpoints:
     web:

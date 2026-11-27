@@ -7,11 +7,16 @@ import java.io.PushbackReader;
 import java.io.Reader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
-import java.util.function.Function;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -22,7 +27,7 @@ import tracker.collector.gtfs.GtfsFeedException;
 
 /**
  * Reads the static GTFS ZIP as a stream, keeping only the files this app needs.
- * Other files (stop_times.txt, shapes.txt, ...) are skipped without being loaded.
+ * Files can appear in any order; others (shapes.txt, transfers.txt, ...) are skipped.
  */
 public final class GtfsScheduleParser {
 
@@ -32,42 +37,68 @@ public final class GtfsScheduleParser {
             .setIgnoreSurroundingSpaces(true)
             .get();
     private static final DateTimeFormatter GTFS_DATE = DateTimeFormatter.BASIC_ISO_DATE;
+    private static final DayOfWeek[] WEEK = DayOfWeek.values();
 
     private GtfsScheduleParser() {
     }
 
     public static GtfsSchedule parse(InputStream zip) {
-        GtfsFeedInfo feedInfo = null;
-        List<GtfsRoute> routes = null;
-        List<GtfsStop> stops = null;
+        var routes = new ArrayList<GtfsRoute>();
+        var stops = new ArrayList<GtfsStop>();
+        var trips = new TripTimetable.Builder();
+        var calendar = new ServiceCalendar();
+        GtfsFeedInfo[] feedInfo = {null};
+        ZoneId[] timezone = {null};
+        boolean sawRoutes = false, sawStops = false;
         try (var in = new ZipInputStream(zip, StandardCharsets.UTF_8)) {
             ZipEntry entry;
             while ((entry = in.getNextEntry()) != null) {
                 switch (entry.getName()) {
-                    case "routes.txt" -> routes = readCsv(in, GtfsScheduleParser::toRoute);
-                    case "stops.txt" -> stops = readCsv(in, GtfsScheduleParser::toStop);
-                    case "feed_info.txt" -> feedInfo = readCsv(in, GtfsScheduleParser::toFeedInfo).stream()
-                            .findFirst().orElse(null);
+                    case "agency.txt" -> forEach(in, r -> {
+                        if (timezone[0] == null && !get(r, "agency_timezone").isEmpty()) {
+                            timezone[0] = ZoneId.of(get(r, "agency_timezone"));
+                        }
+                    });
+                    case "routes.txt" -> { sawRoutes = true; forEach(in, r -> routes.add(toRoute(r))); }
+                    case "stops.txt" -> { sawStops = true; forEach(in, r -> stops.add(toStop(r))); }
+                    case "feed_info.txt" -> forEach(in, r -> {
+                        if (feedInfo[0] == null) feedInfo[0] = toFeedInfo(r);
+                    });
+                    case "trips.txt" -> forEach(in, r -> trips.addTrip(get(r, "trip_id"), get(r, "service_id")));
+                    case "stop_times.txt" -> forEach(in, r -> {
+                        // arrival_time may be blank on untimed stops; fall back to departure_time
+                        String time = get(r, "arrival_time").isEmpty() ? get(r, "departure_time") : get(r, "arrival_time");
+                        if (!time.isEmpty()) {
+                            trips.addStopTime(get(r, "trip_id"), get(r, "stop_id"),
+                                    Integer.parseInt(get(r, "stop_sequence")), seconds(time));
+                        }
+                    });
+                    case "calendar.txt" -> forEach(in, r -> calendar.addWeeklyRule(get(r, "service_id"),
+                            weekdays(r), date(get(r, "start_date")), date(get(r, "end_date"))));
+                    case "calendar_dates.txt" -> forEach(in, r -> calendar.addException(get(r, "service_id"),
+                            date(get(r, "date")), Integer.parseInt(get(r, "exception_type"))));
                     default -> { /* not needed */ }
                 }
             }
-        } catch (IOException | UncheckedIOException e) {
-            throw new GtfsFeedException("Could not read the static GTFS feed", e);
+        } catch (IOException | UncheckedIOException | IllegalArgumentException | DateTimeException e) {
+            throw new GtfsFeedException("Could not read the static GTFS feed: " + e.getMessage(), e);
         }
-        if (routes == null || stops == null) {
+        if (!sawRoutes || !sawStops) {
             throw new GtfsFeedException("Static GTFS feed is missing routes.txt or stops.txt");
         }
-        return new GtfsSchedule(feedInfo, routes, stops);
+        if (timezone[0] == null) {
+            throw new GtfsFeedException("Static GTFS feed has no agency_timezone in agency.txt");
+        }
+        return new GtfsSchedule(feedInfo[0], timezone[0], List.copyOf(routes), List.copyOf(stops),
+                trips.build(calendar, timezone[0]));
     }
 
-    private static <T> List<T> readCsv(InputStream zipEntry, Function<CSVRecord, T> mapper) throws IOException {
+    private static void forEach(InputStream zipEntry, Consumer<CSVRecord> consumer) throws IOException {
         // Don't close this reader: that would close the whole ZIP stream
         Reader reader = skipByteOrderMark(new InputStreamReader(zipEntry, StandardCharsets.UTF_8));
-        List<T> result = new ArrayList<>();
         for (CSVRecord record : CSV.parse(reader)) {
-            result.add(mapper.apply(record));
+            consumer.accept(record);
         }
-        return List.copyOf(result);
     }
 
     private static Reader skipByteOrderMark(Reader reader) throws IOException {
@@ -91,6 +122,21 @@ public final class GtfsScheduleParser {
 
     private static GtfsFeedInfo toFeedInfo(CSVRecord r) {
         return new GtfsFeedInfo(get(r, "feed_version"), date(get(r, "feed_start_date")), date(get(r, "feed_end_date")));
+    }
+
+    private static Set<DayOfWeek> weekdays(CSVRecord r) {
+        Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
+        for (DayOfWeek d : WEEK) {
+            if ("1".equals(get(r, d.name().toLowerCase()))) days.add(d);
+        }
+        return days;
+    }
+
+    /** "H:MM:SS" or "HH:MM:SS", where hours can exceed 23 for trips running past midnight. */
+    static int seconds(String time) {
+        String[] parts = time.split(":");
+        if (parts.length != 3) throw new IllegalArgumentException("Bad GTFS time: " + time);
+        return Integer.parseInt(parts[0]) * 3600 + Integer.parseInt(parts[1]) * 60 + Integer.parseInt(parts[2]);
     }
 
     /** Value of an optional column; "" if the column or value is absent. */

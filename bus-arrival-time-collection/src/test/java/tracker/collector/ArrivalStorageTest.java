@@ -6,6 +6,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,10 +22,12 @@ import org.testcontainers.utility.DockerImageName;
 import tracker.collector.arrival.Arrival;
 import tracker.collector.arrival.ArrivalRepository;
 import tracker.collector.line.LineRepository;
+import tracker.collector.line.LineRepository.LineDefinition;
 import tracker.collector.line.TransportType;
+import tracker.collector.stop.StopRepository;
 
 /** Runs against a real TimescaleDB in Docker, with the Flyway migrations applied. */
-@SpringBootTest
+@SpringBootTest(properties = "collector.enabled=false") // no live polling during tests
 @Testcontainers
 class ArrivalStorageTest {
 
@@ -34,32 +37,65 @@ class ArrivalStorageTest {
             DockerImageName.parse("timescale/timescaledb:2.32.1-pg18").asCompatibleSubstituteFor("postgres"));
 
     @Autowired LineRepository lines;
+    @Autowired StopRepository stops;
     @Autowired ArrivalRepository arrivals;
     @Autowired JdbcClient jdbc;
 
     @BeforeEach
     void clean() {
-        jdbc.sql("TRUNCATE arrival").update();
+        jdbc.sql("TRUNCATE arrival, line RESTART IDENTITY CASCADE").update();
     }
 
     @Test
-    void lineIdsAreStableAndDistinguishTransportType() {
-        short bus = lines.idFor(TransportType.BUS, "X10");
-        assertThat(lines.idFor(TransportType.BUS, "X10")).isEqualTo(bus);
-        assertThat(lines.idFor(TransportType.TRAM, "X10")).isNotEqualTo(bus);
+    void lineSyncKeepsIdsUpdatesNamesAndDoesNotWasteIds() {
+        Map<String, Short> first = lines.sync(List.of(
+                new LineDefinition("A4", TransportType.BUS, "11"),
+                new LineDefinition("TB2", TransportType.TROLLEYBUS, "11"),
+                new LineDefinition("TM29", TransportType.TRAM, "11")));
+        assertThat(first.values()).containsExactlyInAnyOrder((short) 1, (short) 2, (short) 3);
+
+        // re-sync many times with a renamed line and an electric-bus override
+        Map<String, Short> again = null;
+        for (int i = 0; i < 5; i++) {
+            again = lines.sync(List.of(
+                    new LineDefinition("A4", TransportType.BUS, "11"),
+                    new LineDefinition("TB2", TransportType.BUS, "11E"),
+                    new LineDefinition("TM29", TransportType.TRAM, "11")));
+        }
+        assertThat(again).isEqualTo(first);
+        assertThat(lines.findAll()).filteredOn(l -> l.routeId().equals("TB2"))
+                .singleElement().satisfies(l -> {
+                    assertThat(l.name()).isEqualTo("11E");
+                    assertThat(l.transportType()).isEqualTo(TransportType.BUS);
+                });
+        // a new route gets the next id: the repeated syncs didn't use any up
+        assertThat(lines.sync(List.of(new LineDefinition("A94", TransportType.BUS, "94"))))
+                .containsEntry("A94", (short) 4);
     }
 
     @Test
-    void lineHistoryWorksAcrossCompressedAndRecentChunks() {
-        short line94 = lines.idFor(TransportType.BUS, "94");
-        short line280 = lines.idFor(TransportType.BUS, "280");
+    void stopUpsertAddsAndRenames() {
+        stops.upsert(Map.of((short) 328, "БУЛ. К. ВЕЛИЧКОВ", (short) 12, "А"));
+        stops.upsert(Map.of((short) 12, "Б"));
+        assertThat(jdbc.sql("SELECT name FROM stop WHERE code = 12").query(String.class).single()).isEqualTo("Б");
+        assertThat(jdbc.sql("SELECT count(*) FROM stop").query(Integer.class).single()).isEqualTo(2);
+    }
+
+    @Test
+    void lineHistoryWithDelayAndVehicleWorksAcrossCompressedAndRecentChunks() {
+        Map<String, Short> ids = lines.sync(List.of(
+                new LineDefinition("A94", TransportType.BUS, "94"),
+                new LineDefinition("A280", TransportType.BUS, "280")));
+        short line94 = ids.get("A94"), line280 = ids.get("A280");
         OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
 
-        // 5 days of arrivals for two lines, one per hour per line
+        // 5 days of arrivals for two lines, one per hour per line; every 3rd without delay/vehicle
         List<Arrival> all = new ArrayList<>();
         for (int h = 0; h < 5 * 24; h++) {
-            all.add(new Arrival(line94, (short) 12, now.minusHours(h)));
-            all.add(new Arrival(line280, (short) 2193, now.minusHours(h)));
+            Short delay = h % 3 == 0 ? null : (short) (h * 7 - 100);
+            Short vehicle = h % 3 == 0 ? null : (short) (2000 + h % 4);
+            all.add(new Arrival(line94, (short) 12, delay, vehicle, now.minusHours(h)));
+            all.add(new Arrival(line280, (short) 2193, (short) 60, (short) 7189, now.minusHours(h)));
         }
         arrivals.saveAll(all);
 
@@ -72,9 +108,12 @@ class ArrivalStorageTest {
         arrivals.saveAll(all);
 
         List<Arrival> history = arrivals.findByLine(line94, now.minusDays(5), now.plusSeconds(1));
+        List<Arrival> expected = all.stream().filter(a -> a.lineId() == line94)
+                .sorted((a, b) -> a.arrivedAt().compareTo(b.arrivedAt())).toList();
         assertThat(history).hasSize(5 * 24)
-                .allMatch(a -> a.lineId() == line94 && a.stopCode() == 12)
-                .isSortedAccordingTo((a, b) -> a.arrivedAt().compareTo(b.arrivedAt()));
-        assertThat(history.getFirst().arrivedAt().toInstant()).isEqualTo(now.minusHours(5 * 24 - 1).toInstant());
+                .usingRecursiveFieldByFieldElementComparatorIgnoringFields("arrivedAt")
+                .containsExactlyElementsOf(expected);
+        assertThat(history).extracting(a -> a.arrivedAt().toInstant())
+                .containsExactlyElementsOf(expected.stream().map(a -> a.arrivedAt().toInstant()).toList());
     }
 }
