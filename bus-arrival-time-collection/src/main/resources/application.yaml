@@ -6,6 +6,8 @@ spring:
     url: jdbc:postgresql://localhost:5432/transport
     username: transport
     password: transport
+    hikari:
+      connection-timeout: 5000   # ms; fail fast while the database is down so polling keeps going
 
 # Sofia Urban Mobility Center feeds (CC BY 4.0, no API key)
 gtfs:
@@ -20,9 +22,13 @@ collector:
   # Routes the feed files as trolleybus that actually run electric buses; stored as BUS.
   # 60 = TB35, 73 = TB39, 74 = TB36, 123 = TB24, 288 = TB43, 801 = TB41, E186 = TB46
   electric-bus-routes: [TB35, TB39, TB36, TB24, TB43, TB41, TB46]
+  max-pending-arrivals: 100000     # unsaved arrivals kept for retry while the database is down (~5 h, ~15 MB)
 
 management:
   endpoints:
     web:
       exposure:
         include: health
+  endpoint:
+    health:
+      show-details: always   # shows the collector's state (last poll, last arrival, ...) in /actuator/health

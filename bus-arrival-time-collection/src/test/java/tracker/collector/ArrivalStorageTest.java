@@ -1,6 +1,7 @@
 package tracker.collector;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -115,5 +117,16 @@ class ArrivalStorageTest {
                 .containsExactlyElementsOf(expected);
         assertThat(history).extracting(a -> a.arrivedAt().toInstant())
                 .containsExactlyElementsOf(expected.stream().map(a -> a.arrivedAt().toInstant()).toList());
+    }
+
+    /** The collector relies on invalid rows being reported as DataIntegrityViolationException, even in a batch. */
+    @Test
+    void invalidRowsAreReportedAsDataIntegrityViolations() {
+        short line = lines.sync(List.of(new LineDefinition("A94", TransportType.BUS, "94"))).get("A94");
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        Arrival valid = new Arrival(line, (short) 12, null, null, now);
+        Arrival unknownLine = new Arrival((short) 999, (short) 12, null, null, now);
+        assertThatThrownBy(() -> arrivals.saveAll(List.of(valid, unknownLine)))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 }

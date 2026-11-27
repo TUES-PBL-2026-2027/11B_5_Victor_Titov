@@ -1,8 +1,11 @@
 package tracker.collector.ingest;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -14,6 +17,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -26,7 +30,13 @@ import tracker.collector.gtfs.realtime.VehiclePosition;
 import tracker.collector.ingest.ArrivalDetector.DetectedArrival;
 import tracker.collector.ingest.TimetableService.Snapshot;
 
-/** Polls the live feeds, detects arrivals, adds delay and vehicle, and stores them. */
+/**
+ * Polls the live feeds, detects arrivals, adds delay and vehicle, and stores them.
+ *
+ * <p>Arrivals can't be recovered from the feed later, so ones that fail to save (e.g. while the
+ * database is down) wait in memory and are retried on every poll, up to
+ * {@code collector.max-pending-arrivals}; past that the oldest are dropped.
+ */
 @Component
 @ConditionalOnProperty(name = "collector.enabled", havingValue = "true")
 public class ArrivalCollector {
@@ -40,7 +50,13 @@ public class ArrivalCollector {
     private final TimetableService timetable;
     private final ArrivalRepository arrivals;
     private final ArrivalDetector detector = new ArrivalDetector();
+    private final Clock clock;
+    private final int maxPending;
 
+    /** Arrivals waiting to be saved. Only touched by the polling thread. */
+    private final ArrayDeque<Arrival> pending = new ArrayDeque<>();
+
+    // Counters for the 10-minute log summary (reset each time)
     private final AtomicLong polls = new AtomicLong();
     private final AtomicLong failedPolls = new AtomicLong();
     private final AtomicLong stored = new AtomicLong();
@@ -48,11 +64,53 @@ public class ArrivalCollector {
     private final AtomicLong withVehicle = new AtomicLong();
     private final AtomicLong skipped = new AtomicLong();
 
+    // Health state, read by CollectorHealthIndicator from another thread
+    private final Instant startedAt;
+    private volatile Instant lastSuccessfulPoll;
+    private volatile Instant lastFeedTime;
+    private volatile Instant lastArrivalStoredAt;
+    private volatile int tripsUnderWay;
+    private volatile int consecutiveFailedPolls;
+    private volatile int pendingCount;
+    private final AtomicLong storedTotal = new AtomicLong();
+    private final AtomicLong withDelayTotal = new AtomicLong();
+    private final AtomicLong withVehicleTotal = new AtomicLong();
+    private final AtomicLong skippedTotal = new AtomicLong();
+    private final AtomicLong droppedTotal = new AtomicLong();
+    private final AtomicLong rejectedTotal = new AtomicLong();
+
+    /**
+     * What the collector has been doing, for the health check. Times are null until they first happen.
+     *
+     * @param pendingArrivals arrivals waiting to be saved because saving failed
+     * @param droppedTotal    arrivals thrown away because too many were waiting
+     * @param rejectedTotal   arrivals the database refused (bad data), thrown away
+     */
+    public record Status(
+            Instant startedAt,
+            Instant lastSuccessfulPoll,
+            Instant lastFeedTime,
+            Instant lastArrivalStoredAt,
+            int tripsUnderWay,
+            int trackedTrips,
+            int consecutiveFailedPolls,
+            int pendingArrivals,
+            long storedTotal,
+            long withDelayTotal,
+            long withVehicleTotal,
+            long skippedTotal,
+            long droppedTotal,
+            long rejectedTotal) {
+    }
+
     public ArrivalCollector(GtfsRealtimeClient realtime, TimetableService timetable, ArrivalRepository arrivals,
-                            CollectorProperties properties) {
+                            CollectorProperties properties, Clock clock) {
         this.realtime = realtime;
         this.timetable = timetable;
         this.arrivals = arrivals;
+        this.clock = clock;
+        this.maxPending = properties.maxPendingArrivals();
+        this.startedAt = clock.instant();
         log.info("Collecting arrivals every {}", properties.pollInterval());
     }
 
@@ -66,34 +124,100 @@ public class ArrivalCollector {
             tripUpdates = realtime.fetchTripUpdates();
         } catch (RuntimeException e) {
             failedPolls.incrementAndGet();
+            consecutiveFailedPolls++;
             log.warn("Could not fetch trip updates: {}", e.toString());
+            savePending(); // still retry what's waiting
             return;
         }
         polls.incrementAndGet();
+        consecutiveFailedPolls = 0;
+        lastSuccessfulPoll = clock.instant();
+        lastFeedTime = tripUpdates.timestamp();
+        tripsUnderWay = countTripsUnderWay(tripUpdates);
         checkTimetableIsCurrent(tripUpdates, snapshot);
 
-        List<DetectedArrival> detected = detector.process(tripUpdates, fetchVehicleByTrip());
-        List<Arrival> rows = new ArrayList<>(detected.size());
-        for (DetectedArrival d : detected) {
+        for (DetectedArrival d : detector.process(tripUpdates, fetchVehicleByTrip())) {
             Arrival arrival = toArrival(d, snapshot);
             if (arrival == null) {
                 skipped.incrementAndGet();
-                continue;
+                skippedTotal.incrementAndGet();
+            } else {
+                enqueue(arrival);
             }
-            rows.add(arrival);
-            if (arrival.delaySeconds() != null) withDelay.incrementAndGet();
-            if (arrival.vehicleNo() != null) withVehicle.incrementAndGet();
         }
-        arrivals.saveAll(rows);
-        stored.addAndGet(rows.size());
+        savePending();
+    }
+
+    private void enqueue(Arrival arrival) {
+        pending.addLast(arrival);
+        if (pending.size() > maxPending) {
+            pending.removeFirst();
+            if (droppedTotal.incrementAndGet() % 1000 == 1) {
+                log.warn("More than {} arrivals waiting to be saved; dropping the oldest ({} dropped so far)",
+                        maxPending, droppedTotal.get());
+            }
+        }
+        pendingCount = pending.size();
+    }
+
+    /**
+     * Saves everything waiting. If the database is unreachable, all of it stays queued for the next poll.
+     * If it rejects some rows as invalid, those would block the rest forever, so the batch is retried
+     * row by row and only the rejected rows are dropped. Rows saved before a failure are skipped as
+     * duplicates when retried.
+     */
+    private void savePending() {
+        if (pending.isEmpty()) return;
+        List<Arrival> batch = new ArrayList<>(pending);
+        List<Arrival> rejected = new ArrayList<>();
+        try {
+            try {
+                arrivals.saveAll(batch);
+            } catch (DataIntegrityViolationException invalidRow) {
+                for (Arrival a : batch) {
+                    try {
+                        arrivals.saveAll(List.of(a));
+                    } catch (DataIntegrityViolationException e) {
+                        rejected.add(a);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("Could not save {} arrivals; keeping them to retry on the next poll: {}", batch.size(), e.toString());
+            return;
+        }
+        pending.clear();
+        pendingCount = 0;
+        if (!rejected.isEmpty()) {
+            rejectedTotal.addAndGet(rejected.size());
+            log.warn("The database rejected {} arrivals, which were dropped; first: {}", rejected.size(), rejected.getFirst());
+        }
+        int saved = batch.size() - rejected.size();
+        if (saved == 0) return;
+        long delays = batch.stream().filter(a -> a.delaySeconds() != null && !rejected.contains(a)).count();
+        long vehicles = batch.stream().filter(a -> a.vehicleNo() != null && !rejected.contains(a)).count();
+        stored.addAndGet(saved);
+        storedTotal.addAndGet(saved);
+        withDelay.addAndGet(delays);
+        withDelayTotal.addAndGet(delays);
+        withVehicle.addAndGet(vehicles);
+        withVehicleTotal.addAndGet(vehicles);
+        lastArrivalStoredAt = clock.instant();
     }
 
     @Scheduled(initialDelay = 10, fixedRate = 10, timeUnit = TimeUnit.MINUTES)
     public void logSummary() {
-        long n = stored.getAndSet(0);
-        log.info("Last 10 min: {} arrivals stored ({} with delay, {} with vehicle), {} skipped, {} polls, {} failed polls, tracking {} trips",
-                n, withDelay.getAndSet(0), withVehicle.getAndSet(0), skipped.getAndSet(0),
-                polls.getAndSet(0), failedPolls.getAndSet(0), detector.trackedTrips());
+        log.info("Last 10 min: {} arrivals stored ({} with delay, {} with vehicle), {} skipped, {} waiting to be saved, "
+                        + "{} polls, {} failed polls, tracking {} trips",
+                stored.getAndSet(0), withDelay.getAndSet(0), withVehicle.getAndSet(0), skipped.getAndSet(0),
+                pendingCount, polls.getAndSet(0), failedPolls.getAndSet(0), detector.trackedTrips());
+    }
+
+    public Status status() {
+        return new Status(startedAt, lastSuccessfulPoll, lastFeedTime, lastArrivalStoredAt, tripsUnderWay,
+                detector.trackedTrips(), consecutiveFailedPolls, pendingCount, storedTotal.get(),
+                withDelayTotal.get(), withVehicleTotal.get(), skippedTotal.get(), droppedTotal.get(),
+                rejectedTotal.get());
     }
 
     /** Arrival row for a detected arrival, or null if its line or stop isn't collected (e.g. metro). */
@@ -117,6 +241,14 @@ public class ArrivalCollector {
         if (!m.matches()) return null;
         int number = Integer.parseInt(m.group(1));
         return number <= Short.MAX_VALUE ? (short) number : null;
+    }
+
+    /** Trips whose next stop is due within 5 minutes: vehicles actually out on the road. */
+    private static int countTripsUnderWay(RealtimeFeed<TripPrediction> feed) {
+        Instant soon = (feed.timestamp() != null ? feed.timestamp() : Instant.now()).plus(Duration.ofMinutes(5));
+        return (int) feed.entities().stream()
+                .filter(t -> !t.stops().isEmpty() && !t.stops().getFirst().arrivalTime().isAfter(soon))
+                .count();
     }
 
     private Map<String, String> fetchVehicleByTrip() {

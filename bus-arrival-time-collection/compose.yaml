@@ -29,8 +29,9 @@ services:
     ports:
       - "${APP_PORT:-8080}:8080"
     healthcheck:
-      # The runtime image has no curl/wget, so use bash's built-in TCP support
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      # The runtime image has no curl/wget, so use bash's built-in TCP support.
+      # Checks the HTTP status (503 when DOWN), not the body: the body lists every part, so "UP" appears even when overall DOWN.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/8080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 'HTTP/1.[01] 200'"]
       interval: 10s
       timeout: 5s
       start_period: 30s

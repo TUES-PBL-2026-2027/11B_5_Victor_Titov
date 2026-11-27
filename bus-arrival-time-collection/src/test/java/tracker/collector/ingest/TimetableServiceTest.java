@@ -9,11 +9,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -23,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import tracker.collector.TestClock;
 import tracker.collector.gtfs.GtfsFeedException;
 import tracker.collector.gtfs.schedule.GtfsRoute;
 import tracker.collector.gtfs.schedule.GtfsSchedule;
@@ -46,25 +44,12 @@ class TimetableServiceTest {
                     + "ST1,,СТАНЦИЯ,0,0,1\n")
             .parse();
 
-    /** A clock the test moves forward by hand. */
-    private static final class TestClock extends Clock {
-        Instant now = Instant.parse("2026-11-27T06:00:00Z");
-
-        void advance(Duration d) {
-            now = now.plus(d);
-        }
-
-        @Override public Instant instant() { return now; }
-        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
-        @Override public Clock withZone(ZoneId zone) { return this; }
-    }
-
     private final GtfsScheduleClient scheduleClient = mock(GtfsScheduleClient.class);
     private final LineRepository lines = mock(LineRepository.class);
     private final StopRepository stops = mock(StopRepository.class);
-    private final TestClock clock = new TestClock();
+    private final TestClock clock = new TestClock(Instant.parse("2026-11-27T06:00:00Z"));
     private final TimetableService service = new TimetableService(scheduleClient, lines, stops,
-            new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of("TB39")), clock);
+            new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of("TB39"), 0), clock);
 
     @BeforeEach
     void fakeDatabase() {
@@ -114,7 +99,7 @@ class TimetableServiceTest {
         assertThat(snapshot.stopCodeByStopId()).containsOnly(
                 Map.entry("A0328", (short) 328), Map.entry("TB0328", (short) 328), Map.entry("A2193", (short) 2193));
         assertThat(snapshot.lineIdByRoute()).containsOnlyKeys("A4", "TB2", "TM29", "TB39");
-        assertThat(snapshot.loadedAt()).isEqualTo(clock.now);
+        assertThat(snapshot.loadedAt()).isEqualTo(clock.instant());
     }
 
     @Test

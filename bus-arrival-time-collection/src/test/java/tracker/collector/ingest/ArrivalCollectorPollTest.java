@@ -3,6 +3,8 @@ package tracker.collector.ingest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -20,11 +22,14 @@ import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.web.client.ResourceAccessException;
 
 import com.google.transit.realtime.GtfsRealtime.VehiclePosition.CongestionLevel;
 import com.google.transit.realtime.GtfsRealtime.VehiclePosition.OccupancyStatus;
 
+import tracker.collector.TestClock;
 import tracker.collector.arrival.Arrival;
 import tracker.collector.arrival.ArrivalRepository;
 import tracker.collector.gtfs.realtime.GtfsRealtimeClient;
@@ -51,8 +56,13 @@ class ArrivalCollectorPollTest {
     private final TimetableService timetable = mock(TimetableService.class);
     private final ArrivalRepository arrivals = mock(ArrivalRepository.class);
     private final List<Arrival> saved = new ArrayList<>();
-    private final ArrivalCollector collector = new ArrivalCollector(realtime, timetable, arrivals,
-            new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of()));
+    private final TestClock clock = new TestClock(utc("16:03:01"));
+    private final ArrivalCollector collector = collector(100_000);
+
+    private ArrivalCollector collector(int maxPending) {
+        return new ArrivalCollector(realtime, timetable, arrivals,
+                new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of(), maxPending), clock);
+    }
 
     @BeforeEach
     void setUp() {
@@ -89,9 +99,19 @@ class ArrivalCollectorPollTest {
         when(realtime.fetchTripUpdates()).thenReturn(
                 trips("16:03:00", tripBeforeFirstStop()), trips("16:03:15", tripAfterFirstStop()));
         collector.poll();
+        clock.advance(Duration.ofSeconds(15));
         collector.poll();
         assertThat(saved).containsExactly(new Arrival((short) 7, (short) 328, (short) 190, (short) 2013,
                 OffsetDateTime.of(2026, 11, 27, 16, 3, 10, 0, ZoneOffset.UTC)));
+
+        var status = collector.status();
+        assertThat(status.lastSuccessfulPoll()).isEqualTo(utc("16:03:16"));
+        assertThat(status.lastFeedTime()).isEqualTo(utc("16:03:15"));
+        assertThat(status.lastArrivalStoredAt()).isEqualTo(utc("16:03:16"));
+        assertThat(status.tripsUnderWay()).isEqualTo(1); // next stop 16:08, within 5 min of 16:03:15
+        assertThat(status.storedTotal()).isEqualTo(1);
+        assertThat(status.withDelayTotal()).isEqualTo(1);
+        assertThat(status.withVehicleTotal()).isEqualTo(1);
     }
 
     @Test
@@ -109,7 +129,9 @@ class ArrivalCollectorPollTest {
                 .thenReturn(trips("16:03:30", tripAfterFirstStop()));
         collector.poll();
         collector.poll(); // must not throw
+        assertThat(collector.status().consecutiveFailedPolls()).isEqualTo(1);
         collector.poll();
+        assertThat(collector.status().consecutiveFailedPolls()).isZero();
         assertThat(saved).extracting(Arrival::stopCode).containsExactly((short) 328);
     }
 
@@ -139,5 +161,77 @@ class ArrivalCollectorPollTest {
         when(realtime.fetchTripUpdates()).thenReturn(trips("16:03:00", tripBeforeFirstStop()));
         collector.poll();
         verify(timetable, never()).requestEarlyRefresh();
+    }
+
+    /** Trip T after passing both its stops in one go. */
+    private static TripPrediction tripPastBothStops() {
+        return new TripPrediction("T", "A4", null, List.of(new StopPrediction("A9999", utc("16:20:00"))));
+    }
+
+    private static TripPrediction tripBeforeBothStops() {
+        return new TripPrediction("T", "A4", null, List.of(new StopPrediction("A0328", utc("16:03:10")),
+                new StopPrediction("A2193", utc("16:03:12")), new StopPrediction("A9999", utc("16:20:00"))));
+    }
+
+    @Test
+    void unsavedArrivalsAreKeptAndRetriedOnLaterPolls() {
+        doThrow(new CannotGetJdbcConnectionException("database down"))
+                .doThrow(new CannotGetJdbcConnectionException("database down"))
+                .doAnswer(inv -> saved.addAll(inv.getArgument(0)))
+                .when(arrivals).saveAll(anyList());
+        when(realtime.fetchTripUpdates()).thenReturn(
+                trips("16:03:00", tripBeforeFirstStop()),
+                trips("16:03:15", tripAfterFirstStop()))                 // arrival detected, save fails
+                .thenThrow(new ResourceAccessException("feed down"))    // retry during a feed failure fails too
+                .thenReturn(trips("16:03:45", tripAfterFirstStop()));   // retry succeeds
+        collector.poll();
+        collector.poll();
+        assertThat(collector.status().pendingArrivals()).isEqualTo(1);
+        collector.poll();
+        assertThat(saved).isEmpty();
+        assertThat(collector.status().pendingArrivals()).isEqualTo(1);
+        assertThat(collector.status().storedTotal()).isZero();
+
+        collector.poll();
+        assertThat(saved).extracting(Arrival::stopCode).containsExactly((short) 328);
+        assertThat(collector.status().pendingArrivals()).isZero();
+        assertThat(collector.status().storedTotal()).isEqualTo(1);
+        assertThat(collector.status().lastArrivalStoredAt()).isNotNull();
+    }
+
+    @Test
+    void rowTheDatabaseRejectsIsDroppedAndTheRestSaved() {
+        doAnswer(inv -> {
+            List<Arrival> rows = inv.getArgument(0);
+            if (rows.stream().anyMatch(a -> a.stopCode() == 2193)) {
+                throw new DataIntegrityViolationException("violates check constraint");
+            }
+            return saved.addAll(rows);
+        }).when(arrivals).saveAll(anyList());
+        when(realtime.fetchTripUpdates()).thenReturn(
+                trips("16:03:00", tripBeforeBothStops()), trips("16:03:15", tripPastBothStops()));
+        collector.poll();
+        collector.poll();
+        assertThat(saved).extracting(Arrival::stopCode).containsExactly((short) 328);
+        assertThat(collector.status().pendingArrivals()).isZero();
+        assertThat(collector.status().rejectedTotal()).isEqualTo(1);
+        assertThat(collector.status().storedTotal()).isEqualTo(1);
+    }
+
+    @Test
+    void oldestArrivalsAreDroppedBeyondTheLimit() {
+        ArrivalCollector small = collector(1);
+        doThrow(new CannotGetJdbcConnectionException("database down")).when(arrivals).saveAll(anyList());
+        when(realtime.fetchTripUpdates()).thenReturn(
+                trips("16:03:00", tripBeforeBothStops()), trips("16:03:15", tripPastBothStops()));
+        small.poll();
+        small.poll(); // two arrivals, room for one
+        assertThat(small.status().pendingArrivals()).isEqualTo(1);
+        assertThat(small.status().droppedTotal()).isEqualTo(1);
+
+        doAnswer(inv -> saved.addAll(inv.getArgument(0))).when(arrivals).saveAll(anyList());
+        when(realtime.fetchTripUpdates()).thenReturn(trips("16:03:30", tripPastBothStops()));
+        small.poll();
+        assertThat(saved).extracting(Arrival::stopCode).containsExactly((short) 2193); // the newer one was kept
     }
 }
