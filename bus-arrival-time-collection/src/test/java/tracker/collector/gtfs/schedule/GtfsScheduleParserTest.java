@@ -24,7 +24,7 @@ class GtfsScheduleParserTest {
     void readsRoutesStopsAndFeedInfoAndSkipsOtherFiles() {
         GtfsSchedule schedule = TestGtfsZip.sofia()
                 // with a byte-order mark and a quoted name containing a comma
-                .file("routes.txt", "﻿route_id,agency_id,route_short_name,route_long_name,route_type,route_color\n"
+                .file("routes.txt", "\uFEFFroute_id,agency_id,route_short_name,route_long_name,route_type,route_color\n"
                         + "A4,A,11,\"ОВЧА КУПЕЛ-2, ГЕО МИЛЕВ\",3,BE1E2D\n"
                         + "TB2,A,11,ПЛОЩАД НА АВИАЦИЯТА,11,27AAE1\n"
                         + "A240,A,6ТМ,ЗАМЕСТВАЩ,3,\n")
@@ -135,5 +135,17 @@ class GtfsScheduleParserTest {
                 .file("routes.txt", "route_id,route_short_name,route_long_name,route_type\n")
                 .file("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon\n").parse())
                 .isInstanceOf(GtfsFeedException.class).hasMessageContaining("agency_timezone");
+    }
+
+    @Test
+    void blankCoordinatesOnStationNodesAreAllowed() {
+        GtfsSchedule schedule = TestGtfsZip.sofia()
+                .file("routes.txt", "route_id,route_short_name,route_long_name,route_type\n")
+                .file("stops.txt", "stop_id,stop_code,stop_name,stop_lat,stop_lon,location_type\n"
+                        + "A0328,0328,X,42.7,23.3,0\nNODE1,,,,,3\nAREA1,,,,,4\n")
+                .parse();
+        assertThat(schedule.stops()).hasSize(3);
+        assertThat(schedule.stops().get(1).latitude()).isNaN();
+        assertThat(schedule.stops().get(2).longitude()).isNaN();
     }
 }

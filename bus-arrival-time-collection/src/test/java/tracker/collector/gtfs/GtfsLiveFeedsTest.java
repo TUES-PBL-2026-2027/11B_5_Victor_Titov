@@ -25,11 +25,13 @@ import tracker.collector.gtfs.schedule.GtfsScheduleClient;
 @EnabledIfEnvironmentVariable(named = "GTFS_LIVE", matches = "true")
 class GtfsLiveFeedsTest {
 
-    private static final RestClient HTTP = GtfsClientConfig.createRestClient(RestClient.builder(),
-            new GtfsProperties("https://gtfs.sofiatraffic.bg/api/v1", Duration.ofSeconds(10), Duration.ofSeconds(60)));
+    private static final GtfsProperties PROPERTIES = new GtfsProperties("https://gtfs.sofiatraffic.bg/api/v1",
+            Duration.ofSeconds(10), Duration.ofSeconds(60), Duration.ofMinutes(5));
 
-    private final GtfsRealtimeClient realtime = new GtfsRealtimeClient(HTTP);
-    private final GtfsScheduleClient schedule = new GtfsScheduleClient(HTTP);
+    private final GtfsRealtimeClient realtime = new GtfsRealtimeClient(
+            GtfsClientConfig.createRestClient(RestClient.builder(), PROPERTIES, PROPERTIES.readTimeout()));
+    private final GtfsScheduleClient schedule = new GtfsScheduleClient(
+            GtfsClientConfig.createRestClient(RestClient.builder(), PROPERTIES, PROPERTIES.staticReadTimeout()));
 
     @Test
     void tripUpdates() {

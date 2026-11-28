@@ -134,6 +134,10 @@ public class ArrivalCollector {
         lastSuccessfulPoll = clock.instant();
         lastFeedTime = tripUpdates.timestamp();
         tripsUnderWay = countTripsUnderWay(tripUpdates);
+        if (!detector.isNew(tripUpdates)) {
+            savePending(); // same feed as last poll: nothing to detect, so skip the vehicle download
+            return;
+        }
         checkTimetableIsCurrent(tripUpdates, snapshot);
 
         for (DetectedArrival d : detector.process(tripUpdates, fetchVehicleByTrip())) {

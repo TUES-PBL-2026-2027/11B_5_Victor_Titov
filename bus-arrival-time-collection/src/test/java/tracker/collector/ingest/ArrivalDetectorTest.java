@@ -70,11 +70,106 @@ class ArrivalDetectorTest {
     }
 
     @Test
-    void finishedTripCountsItsDueTerminusButNotCancelledStops() {
-        feed(0, Map.of("DONE", "TB2803"), trip("DONE", "LAST", 10), trip("CANCELLED", "S1", 600, "S2", 900));
-        assertThat(feed(15))
-                .containsExactly(new DetectedArrival("DONE", "A94", "LAST", "TB2803", at(10)));
+    void finishedTripCountsItsDueTerminusButNotStopsStillAhead() {
+        feed(0, Map.of("DONE", "TB2803"), trip("DONE", "LAST", 10), trip("GONE", "S1", 600, "S2", 900));
+        assertThat(feed(15)).isEmpty(); // missing once: could be a glitch
+        // missing twice: finished; the terminus time is kept within the window it disappeared in (0..15)
+        assertThat(feed(30)).containsExactly(new DetectedArrival("DONE", "A94", "LAST", "TB2803", at(10)));
         assertThat(detector.trackedTrips()).isZero();
+    }
+
+    @Test
+    void tripMissingFromOneFeedIsNotFinished() {
+        feed(0, trip("T1", "S1", 10, "LAST", 40));
+        assertThat(feed(15)).isEmpty();
+        // back again: S1 dropped while it was gone, LAST is still ahead
+        assertThat(feed(30, trip("T1", "LAST", 40))).containsExactly(new DetectedArrival("T1", "A94", "S1", null, at(10)));
+        assertThat(feed(45, trip("T1", "LAST", 50))).isEmpty();
+    }
+
+    @Test
+    void skippedStopIsNotAnArrival() {
+        feed(0, trip("T1", "S1", 10, "S2", 20, "S3", 300));
+        var skipS1 = new TripPrediction("T1", "A94", null, List.of(
+                new StopPrediction("S1", at(10), StopPrediction.Status.SKIPPED),
+                new StopPrediction("S2", at(20)), new StopPrediction("S3", at(300))));
+        assertThat(feed(15, skipS1)).isEmpty();
+        assertThat(feed(30, trip("T1", "S3", 300))).extracting(DetectedArrival::stopId).containsExactly("S2");
+    }
+
+    @Test
+    void canceledTripRecordsNothing() {
+        feed(0, trip("T1", "S1", 10, "S2", 20));
+        var canceled = new TripPrediction("T1", "A94", null, List.of(), true);
+        assertThat(feed(15, canceled)).isEmpty();
+        assertThat(feed(30)).isEmpty();
+        assertThat(feed(45)).isEmpty();
+        assertThat(detector.trackedTrips()).isZero();
+    }
+
+    @Test
+    void stopWithoutANewPredictionKeepsTheLastOne() {
+        feed(0, trip("T1", "S1", 20, "S2", 100));
+        var noData = new TripPrediction("T1", "A94", null, List.of(
+                new StopPrediction("S1", null, StopPrediction.Status.NO_DATA), new StopPrediction("S2", at(100))));
+        assertThat(feed(15, noData)).isEmpty();
+        assertThat(feed(30, trip("T1", "S2", 100))).containsExactly(new DetectedArrival("T1", "A94", "S1", null, at(20)));
+    }
+
+    @Test
+    void stopThatNeverHadAPredictionIsNotAnArrival() {
+        var noData = new TripPrediction("T1", "A94", null, List.of(
+                new StopPrediction("S1", null, StopPrediction.Status.NO_DATA), new StopPrediction("S2", at(100))));
+        feed(0, noData);
+        assertThat(feed(15, trip("T1", "S2", 100))).isEmpty();
+    }
+
+    @Test
+    void feedTimeJumpingBackRestartsTrackingInsteadOfBlockingIt() {
+        feed(3600, trip("T1", "S1", 3610, "S2", 3700)); // a bogus timestamp an hour ahead
+        assertThat(feed(15, trip("T1", "S2", 100))).isEmpty(); // real time again: restart, no false arrivals
+        assertThat(detector.isNew(new RealtimeFeed<>(at(30), List.of()))).isTrue();
+        assertThat(feed(30, trip("T1", "S3", 200))).extracting(DetectedArrival::stopId).containsExactly("S2");
+    }
+
+    @Test
+    void emptyAndDuplicatedTripIdsAreIgnored() {
+        feed(0, trip("T1", "S1", 10, "S2", 100), trip("T1", "X", 5), trip("", "Y", 5));
+        // the duplicate T1 entity would otherwise make S1/S2 and X look reached every feed
+        assertThat(feed(15, trip("T1", "S2", 100), trip("T1", "X", 5), trip("", "Y", 5)))
+                .extracting(DetectedArrival::stopId).containsExactly("S1");
+        assertThat(feed(30, trip("T1", "S2", 100), trip("T1", "X", 5))).isEmpty();
+    }
+
+    @Test
+    void feedListingFewOfTheTrackedTripsIsSkippedAsBroken() {
+        TripPrediction[] all = new TripPrediction[60];
+        for (int i = 0; i < all.length; i++) all[i] = trip("T" + i, "S1", 5, "LAST", 10);
+        feed(0, all);
+        TripPrediction[] few = java.util.Arrays.copyOf(all, 10);
+        assertThat(feed(15, few)).isEmpty();
+        assertThat(feed(30, few)).isEmpty(); // would otherwise "finish" 50 trips
+        assertThat(detector.trackedTrips()).isEqualTo(60);
+        assertThat(feed(45, all)).isEmpty();
+    }
+
+    @Test
+    void persistentlySmallFeedIsEventuallyBelieved() {
+        TripPrediction[] all = new TripPrediction[60];
+        for (int i = 0; i < all.length; i++) all[i] = trip("T" + i, "S1", 500);
+        feed(0, all);
+        TripPrediction[] few = java.util.Arrays.copyOf(all, 10);
+        for (int i = 1; i <= ArrivalDetector.MAX_BROKEN_FEEDS; i++) assertThat(feed(i * 15, few)).isEmpty();
+        assertThat(detector.trackedTrips()).isEqualTo(60);
+        feed((ArrivalDetector.MAX_BROKEN_FEEDS + 1) * 15, few);
+        assertThat(detector.trackedTrips()).isEqualTo(10);
+    }
+
+    @Test
+    void repeatedStopInATripOnlyGetsOneVisit() {
+        feed(0, trip("T1", "S1", 10, "S2", 20, "S1", 300)); // loop route: S1 twice
+        assertThat(feed(15, trip("T1", "S2", 20, "S1", 300))).isEmpty(); // known limitation, logged
+        assertThat(feed(30, trip("T1", "S1", 300))).extracting(DetectedArrival::stopId).containsExactly("S2");
     }
 
     @Test

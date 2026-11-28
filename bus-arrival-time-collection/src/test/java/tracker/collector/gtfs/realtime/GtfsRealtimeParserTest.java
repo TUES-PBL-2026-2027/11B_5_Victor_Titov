@@ -48,7 +48,7 @@ class GtfsRealtimeParserTest {
                                 .setArrival(StopTimeEvent.newBuilder().setTime(NOW + 60)))
                         .addStopTimeUpdate(StopTimeUpdate.newBuilder().setStopId("A0339")
                                 .setDeparture(StopTimeEvent.newBuilder().setTime(NOW + 150)))
-                        .addStopTimeUpdate(StopTimeUpdate.newBuilder().setStopId("A0340")))) // no time: dropped
+                        .addStopTimeUpdate(StopTimeUpdate.newBuilder().setStopId("A0340")))) // no time: kept without one
                 .addEntity(FeedEntity.newBuilder().setId("2").setIsDeleted(true).setTripUpdate(
                         TripUpdate.newBuilder().setTrip(trip("A37-2", "A37"))))
                 .build().toByteArray();
@@ -62,7 +62,9 @@ class GtfsRealtimeParserTest {
             assertThat(t.updatedAt()).isEqualTo(Instant.ofEpochSecond(NOW - 3));
             assertThat(t.stops()).containsExactly(
                     new StopPrediction("A0338", Instant.ofEpochSecond(NOW + 60)),
-                    new StopPrediction("A0339", Instant.ofEpochSecond(NOW + 150)));
+                    new StopPrediction("A0339", Instant.ofEpochSecond(NOW + 150)),
+                    new StopPrediction("A0340", null));
+            assertThat(t.canceled()).isFalse();
         });
     }
 
@@ -132,5 +134,29 @@ class GtfsRealtimeParserTest {
                 .addTranslation(TranslatedString.Translation.newBuilder().setLanguage("bg").setText(bg))
                 .addTranslation(TranslatedString.Translation.newBuilder().setLanguage("en").setText(en))
                 .build();
+    }
+
+    @Test
+    void skippedNoDataAndCanceledAreReported() {
+        byte[] bytes = feed()
+                .addEntity(FeedEntity.newBuilder().setId("1").setTripUpdate(TripUpdate.newBuilder()
+                        .setTrip(trip("A37-1", "A37"))
+                        .addStopTimeUpdate(StopTimeUpdate.newBuilder().setStopId("A0338")
+                                .setScheduleRelationship(StopTimeUpdate.ScheduleRelationship.SKIPPED)
+                                .setArrival(StopTimeEvent.newBuilder().setTime(NOW + 60)))
+                        .addStopTimeUpdate(StopTimeUpdate.newBuilder().setStopId("A0339")
+                                .setScheduleRelationship(StopTimeUpdate.ScheduleRelationship.NO_DATA)
+                                .setArrival(StopTimeEvent.newBuilder().setTime(NOW + 90)))))
+                .addEntity(FeedEntity.newBuilder().setId("2").setTripUpdate(TripUpdate.newBuilder()
+                        .setTrip(trip("A37-2", "A37").toBuilder()
+                                .setScheduleRelationship(TripDescriptor.ScheduleRelationship.CANCELED))))
+                .build().toByteArray();
+
+        var trips = GtfsRealtimeParser.tripUpdates(bytes).entities();
+        assertThat(trips.get(0).stops()).containsExactly(
+                new StopPrediction("A0338", Instant.ofEpochSecond(NOW + 60), StopPrediction.Status.SKIPPED),
+                new StopPrediction("A0339", null, StopPrediction.Status.NO_DATA));
+        assertThat(trips.get(0).canceled()).isFalse();
+        assertThat(trips.get(1).canceled()).isTrue();
     }
 }

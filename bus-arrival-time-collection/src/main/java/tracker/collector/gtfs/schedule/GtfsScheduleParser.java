@@ -104,7 +104,7 @@ public final class GtfsScheduleParser {
     private static Reader skipByteOrderMark(Reader reader) throws IOException {
         var pushback = new PushbackReader(reader, 1);
         int first = pushback.read();
-        if (first != -1 && first != '﻿') pushback.unread(first);
+        if (first != -1 && first != '\uFEFF') pushback.unread(first);
         return pushback;
     }
 
@@ -116,8 +116,13 @@ public final class GtfsScheduleParser {
     private static GtfsStop toStop(CSVRecord r) {
         String locationType = get(r, "location_type");
         return new GtfsStop(get(r, "stop_id"), get(r, "stop_code"), get(r, "stop_name"),
-                Double.parseDouble(get(r, "stop_lat")), Double.parseDouble(get(r, "stop_lon")),
+                coordinate(get(r, "stop_lat")), coordinate(get(r, "stop_lon")),
                 locationType.isEmpty() ? 0 : Integer.parseInt(locationType), get(r, "parent_station"));
+    }
+
+    /** Coordinates are optional for station nodes and boarding areas; NaN when blank. */
+    private static double coordinate(String value) {
+        return value.isBlank() ? Double.NaN : Double.parseDouble(value);
     }
 
     private static GtfsFeedInfo toFeedInfo(CSVRecord r) {

@@ -54,15 +54,23 @@ public final class GtfsRealtimeParser {
     private static TripPrediction toPrediction(GtfsRealtime.TripUpdate update) {
         List<StopPrediction> stops = new ArrayList<>(update.getStopTimeUpdateCount());
         for (var stu : update.getStopTimeUpdateList()) {
-            // Sofia always sends arrival == departure; fall back to departure in case arrival is missing
+            if (stu.getStopId().isEmpty()) continue;
+            StopPrediction.Status status = switch (stu.getScheduleRelationship()) {
+                case SKIPPED -> StopPrediction.Status.SKIPPED;
+                case NO_DATA -> StopPrediction.Status.NO_DATA;
+                default -> StopPrediction.Status.SCHEDULED;
+            };
+            // Sofia always sends arrival == departure; fall back to departure in case arrival is missing.
+            // Stops without an absolute time stay listed (with null), so they don't look "reached".
             Instant time = eventTime(stu.hasArrival() ? stu.getArrival() : null);
             if (time == null) time = eventTime(stu.hasDeparture() ? stu.getDeparture() : null);
-            if (time != null && !stu.getStopId().isEmpty()) {
-                stops.add(new StopPrediction(stu.getStopId(), time));
-            }
+            stops.add(new StopPrediction(stu.getStopId(), status == StopPrediction.Status.NO_DATA ? null : time, status));
         }
+        // Compared by name: newer GTFS-RT versions add DELETED next to CANCELED
+        String tripStatus = update.getTrip().getScheduleRelationship().name();
+        boolean canceled = tripStatus.equals("CANCELED") || tripStatus.equals("DELETED");
         return new TripPrediction(update.getTrip().getTripId(), update.getTrip().getRouteId(),
-                instant(update.getTimestamp()), List.copyOf(stops));
+                instant(update.getTimestamp()), List.copyOf(stops), canceled);
     }
 
     private static Instant eventTime(StopTimeEvent event) {

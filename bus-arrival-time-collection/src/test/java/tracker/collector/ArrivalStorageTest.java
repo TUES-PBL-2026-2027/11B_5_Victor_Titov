@@ -129,4 +129,17 @@ class ArrivalStorageTest {
         assertThatThrownBy(() -> arrivals.saveAll(List.of(valid, unknownLine)))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
+
+    @Test
+    void twoVehiclesAtTheSameStopAndTimeAreBothKept() {
+        short line = lines.sync(List.of(new LineDefinition("TM29", TransportType.TRAM, "11"))).get("TM29");
+        OffsetDateTime t = OffsetDateTime.now(ZoneOffset.UTC).withNano(0);
+        arrivals.saveAll(List.of(
+                new Arrival(line, (short) 891, (short) 60, (short) 508, t),
+                new Arrival(line, (short) 891, (short) 200, (short) 509, t),   // bunched tram right behind
+                new Arrival(line, (short) 891, null, null, t),
+                new Arrival(line, (short) 891, null, null, t)));               // retried copy without vehicle
+        assertThat(arrivals.findByLine(line, t.minusMinutes(1), t.plusMinutes(1)))
+                .extracting(Arrival::vehicleNo).containsExactlyInAnyOrder((short) 508, (short) 509, null);
+    }
 }

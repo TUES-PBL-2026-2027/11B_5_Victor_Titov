@@ -1,8 +1,10 @@
 package tracker.collector.gtfs.realtime;
 
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import tracker.collector.gtfs.GtfsClientConfig;
 import tracker.collector.gtfs.GtfsFeedException;
 
 /**
@@ -14,8 +16,8 @@ public class GtfsRealtimeClient {
 
     private final RestClient http;
 
-    public GtfsRealtimeClient(RestClient gtfsRestClient) {
-        this.http = gtfsRestClient;
+    public GtfsRealtimeClient(@Qualifier(GtfsClientConfig.REALTIME) RestClient http) {
+        this.http = http;
     }
 
     /** Predicted arrivals at upcoming stops, for buses, trams and trolleybuses (no metro). */

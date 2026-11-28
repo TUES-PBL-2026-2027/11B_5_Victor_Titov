@@ -53,7 +53,8 @@ class GtfsClientsTest {
         });
         server.start();
         http = GtfsClientConfig.createRestClient(RestClient.builder(), new GtfsProperties(
-                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1", Duration.ofSeconds(2), Duration.ofSeconds(5)));
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1", Duration.ofSeconds(2), Duration.ofSeconds(5), null),
+                Duration.ofSeconds(5));
     }
 
     @AfterEach

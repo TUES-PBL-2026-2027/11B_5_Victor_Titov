@@ -234,4 +234,15 @@ class ArrivalCollectorPollTest {
         small.poll();
         assertThat(saved).extracting(Arrival::stopCode).containsExactly((short) 2193); // the newer one was kept
     }
+
+    @Test
+    void unchangedFeedSkipsTheVehicleDownload() {
+        var same = trips("16:03:00", tripBeforeFirstStop());
+        when(realtime.fetchTripUpdates()).thenReturn(same, same, same);
+        collector.poll();
+        collector.poll();
+        collector.poll();
+        verify(realtime, org.mockito.Mockito.times(1)).fetchVehiclePositions();
+        assertThat(collector.status().lastSuccessfulPoll()).isNotNull();
+    }
 }

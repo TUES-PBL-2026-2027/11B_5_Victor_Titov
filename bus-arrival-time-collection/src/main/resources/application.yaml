@@ -13,7 +13,8 @@ spring:
 gtfs:
   base-url: https://gtfs.sofiatraffic.bg/api/v1
   connect-timeout: 10s
-  read-timeout: 60s
+  read-timeout: 60s          # live feeds (~1 MB)
+  static-read-timeout: 5m    # timetable ZIP (~20 MB); generous for slow links
 
 collector:
   enabled: true
