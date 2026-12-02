@@ -25,6 +25,14 @@ collector:
   electric-bus-routes: [TB35, TB39, TB36, TB24, TB43, TB41, TB46]
   max-pending-arrivals: 100000     # unsaved arrivals kept for retry while the database is down (~5 h, ~15 MB)
 
+# Hourly weather for Sofia from Open-Meteo (CC BY 4.0, no API key): model values for the city centre
+weather:
+  enabled: true                    # also needs collector.enabled
+  base-url: https://api.open-meteo.com/v1
+  latitude: 42.6977
+  longitude: 23.3219
+  refresh-interval: 1h
+
 management:
   endpoints:
     web:

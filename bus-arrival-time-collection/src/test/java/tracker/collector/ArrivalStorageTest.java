@@ -3,6 +3,7 @@ package tracker.collector;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -27,6 +28,8 @@ import tracker.collector.line.LineRepository;
 import tracker.collector.line.LineRepository.LineDefinition;
 import tracker.collector.line.TransportType;
 import tracker.collector.stop.StopRepository;
+import tracker.collector.weather.WeatherReading;
+import tracker.collector.weather.WeatherRepository;
 
 /** Runs against a real TimescaleDB in Docker, with the Flyway migrations applied. */
 @SpringBootTest(properties = "collector.enabled=false") // no live polling during tests
@@ -41,11 +44,12 @@ class ArrivalStorageTest {
     @Autowired LineRepository lines;
     @Autowired StopRepository stops;
     @Autowired ArrivalRepository arrivals;
+    @Autowired WeatherRepository weather;
     @Autowired JdbcClient jdbc;
 
     @BeforeEach
     void clean() {
-        jdbc.sql("TRUNCATE arrival, line RESTART IDENTITY CASCADE").update();
+        jdbc.sql("TRUNCATE arrival, line, weather RESTART IDENTITY CASCADE").update();
     }
 
     @Test
@@ -141,5 +145,31 @@ class ArrivalStorageTest {
                 new Arrival(line, (short) 891, null, null, t)));               // retried copy without vehicle
         assertThat(arrivals.findByLine(line, t.minusMinutes(1), t.plusMinutes(1)))
                 .extracting(Arrival::vehicleNo).containsExactlyInAnyOrder((short) 508, (short) 509, null);
+    }
+
+    @Test
+    void weatherIsSavedAndRevisedHoursAreOverwritten() {
+        Instant h1 = Instant.parse("2026-11-29T07:00:00Z"), h2 = Instant.parse("2026-11-29T08:00:00Z");
+        assertThat(weather.latestObservedAt()).isEmpty();
+
+        weather.upsert(List.of(
+                new WeatherReading(h1, -4.7, 1.0, 0.7, (short) 12, (short) 73),
+                new WeatherReading(h2, null, null, null, null, null)));
+        weather.upsert(List.of(new WeatherReading(h2, -5.0, 0.9, 0.63, (short) 13, (short) 75))); // revised
+
+        assertThat(weather.findAll()).containsExactly(
+                new WeatherReading(h1, -4.7, 1.0, 0.7, (short) 12, (short) 73),
+                new WeatherReading(h2, -5.0, 0.9, 0.6, (short) 13, (short) 75)); // stored to 0.1 cm
+        assertThat(weather.latestObservedAt()).contains(h2);
+    }
+
+    @Test
+    void firstArrivalTimeIsWhereTheWeatherStarts() {
+        assertThat(weather.firstArrivalAt()).isEmpty();
+        short line = lines.sync(List.of(new LineDefinition("A94", TransportType.BUS, "94"))).get("A94");
+        OffsetDateTime first = OffsetDateTime.parse("2026-11-28T13:56:12Z");
+        arrivals.saveAll(List.of(new Arrival(line, (short) 12, null, null, first.plusHours(3)),
+                new Arrival(line, (short) 12, null, null, first)));
+        assertThat(weather.firstArrivalAt()).contains(first.toInstant());
     }
 }

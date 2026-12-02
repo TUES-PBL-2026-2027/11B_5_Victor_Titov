@@ -9,11 +9,11 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 @Configuration
 class SchedulingConfig {
 
-    /** Two threads, so a timetable reload (several seconds) never delays the 15-second polling. */
+    /** Three threads, so a timetable reload (several seconds) or the hourly weather fetch never delays the 15-second polling. */
     @Bean
     ThreadPoolTaskScheduler taskScheduler() {
         var scheduler = new ThreadPoolTaskScheduler();
-        scheduler.setPoolSize(2);
+        scheduler.setPoolSize(3);
         scheduler.setThreadNamePrefix("collector-");
         return scheduler;
     }
