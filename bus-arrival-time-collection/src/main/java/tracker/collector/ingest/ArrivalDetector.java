@@ -35,6 +35,11 @@ import tracker.collector.gtfs.realtime.TripPrediction;
  * lists fewer than half of the tracked trips is treated as broken and skipped, and a feed timestamp
  * that jumps back restarts tracking instead of blocking it.
  *
+ * <p>Each trip's stops are reached only once. The feed sometimes drops a stop, lists it again and
+ * drops it again a minute later, or loses a whole trip for a few feeds and brings it back with stops
+ * it already passed. So every stop a trip reached is remembered for {@link #REACHED_MEMORY}, even
+ * after the trip itself stops being tracked, and only its first detection counts.
+ *
  * <p>Known limitation: a trip that lists the same stop twice (loop routes) only has one visit
  * detected. Sofia has no such trips; a warning is logged if one appears.
  *
@@ -54,6 +59,11 @@ public class ArrivalDetector {
     static final int MIN_TRIPS_FOR_BROKEN_FEED_CHECK = 50;
     /** Broken-looking feeds in a row after which the feed is believed and tracking restarts. */
     static final int MAX_BROKEN_FEEDS = 8;
+    /**
+     * How long the stops a trip has reached are remembered. Long enough to outlast any trip, short
+     * enough to forget them before the same trip id runs again the next day.
+     */
+    static final Duration REACHED_MEMORY = Duration.ofHours(4);
 
     public record DetectedArrival(String tripId, String routeId, String stopId, String vehicleId, Instant arrivedAt) {
     }
@@ -74,7 +84,15 @@ public class ArrivalDetector {
         }
     }
 
+    /** Stops each trip has reached, with the feed time of its latest arrival. Outlives {@link TripState}. */
+    private static final class ReachedStops {
+        final Set<String> stopIds = new HashSet<>();
+        Instant lastReached;
+    }
+
     private final Map<String, TripState> trips = new HashMap<>();
+    private final Map<String, ReachedStops> reachedByTrip = new HashMap<>();
+    private long repeatsIgnored;
     private Instant lastFeedTime;
     private int brokenFeedsInARow;
     private boolean warnedBadTripIds;
@@ -147,6 +165,7 @@ public class ArrivalDetector {
                 for (var pending : state.pendingStops.entrySet()) {
                     if (!upcoming.containsKey(pending.getKey()) && !skipped.contains(pending.getKey())) {
                         reached(trip.tripId(), state, pending.getKey(), pending.getValue(), state.lastSeen, now)
+                                .filter(a -> firstVisit(a, now))
                                 .ifPresent(arrivals::add);
                     }
                 }
@@ -166,16 +185,34 @@ public class ArrivalDetector {
             // Finished: it disappeared between lastSeen and firstMissed
             for (var pending : state.pendingStops.entrySet()) {
                 reached(entry.getKey(), state, pending.getKey(), pending.getValue(), state.lastSeen, state.firstMissed)
+                        .filter(a -> firstVisit(a, now))
                         .ifPresent(arrivals::add);
             }
             it.remove();
         }
+
+        Instant forgetBefore = now.minus(REACHED_MEMORY);
+        reachedByTrip.values().removeIf(r -> r.lastReached.isBefore(forgetBefore));
         return arrivals;
     }
 
     /** Number of trips currently being tracked. */
     public int trackedTrips() {
         return trips.size();
+    }
+
+    /** Arrivals not reported because that trip had already reached that stop, since this detector was created. */
+    public long repeatsIgnored() {
+        return repeatsIgnored;
+    }
+
+    /** Records the arrival's trip reaching its stop; false if it had already reached it. */
+    private boolean firstVisit(DetectedArrival arrival, Instant now) {
+        ReachedStops reached = reachedByTrip.computeIfAbsent(arrival.tripId(), id -> new ReachedStops());
+        reached.lastReached = now;
+        if (reached.stopIds.add(arrival.stopId())) return true;
+        repeatsIgnored++;
+        return false;
     }
 
     /** Drops empty trip ids and keeps the first entity of any duplicated trip id. */
@@ -200,6 +237,7 @@ public class ArrivalDetector {
         return trips.keySet().stream().filter(current::containsKey).count();
     }
 
+    /** Forgets the trips being tracked, but not the stops they reached: those still mustn't count twice. */
     private void restart() {
         trips.clear();
         lastFeedTime = null;

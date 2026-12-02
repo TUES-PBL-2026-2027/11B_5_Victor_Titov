@@ -44,7 +44,7 @@ class CollectorHealthIndicatorTest {
                 pollAgo == null ? null : now.minusSeconds(pollAgo),
                 feedAgo == null ? null : now.minusSeconds(feedAgo),
                 arrivalAgo == null ? null : now.minusSeconds(arrivalAgo),
-                tripsUnderWay, 600, failures, 0, 1000, 990, 995, 3, 0, 0));
+                tripsUnderWay, 600, failures, 0, 1000, 990, 995, 3, 0, 0, 7));
     }
 
 

@@ -63,6 +63,7 @@ public class ArrivalCollector {
     private final AtomicLong withDelay = new AtomicLong();
     private final AtomicLong withVehicle = new AtomicLong();
     private final AtomicLong skipped = new AtomicLong();
+    private final AtomicLong repeats = new AtomicLong();
 
     // Health state, read by CollectorHealthIndicator from another thread
     private final Instant startedAt;
@@ -76,6 +77,7 @@ public class ArrivalCollector {
     private final AtomicLong withDelayTotal = new AtomicLong();
     private final AtomicLong withVehicleTotal = new AtomicLong();
     private final AtomicLong skippedTotal = new AtomicLong();
+    private final AtomicLong repeatsTotal = new AtomicLong();
     private final AtomicLong droppedTotal = new AtomicLong();
     private final AtomicLong rejectedTotal = new AtomicLong();
 
@@ -85,6 +87,7 @@ public class ArrivalCollector {
      * @param pendingArrivals arrivals waiting to be saved because saving failed
      * @param droppedTotal    arrivals thrown away because too many were waiting
      * @param rejectedTotal   arrivals the database refused (bad data), thrown away
+     * @param repeatsTotal    detections ignored because that trip had already reached that stop
      */
     public record Status(
             Instant startedAt,
@@ -100,7 +103,8 @@ public class ArrivalCollector {
             long withVehicleTotal,
             long skippedTotal,
             long droppedTotal,
-            long rejectedTotal) {
+            long rejectedTotal,
+            long repeatsTotal) {
     }
 
     public ArrivalCollector(GtfsRealtimeClient realtime, TimetableService timetable, ArrivalRepository arrivals,
@@ -140,7 +144,12 @@ public class ArrivalCollector {
         }
         checkTimetableIsCurrent(tripUpdates, snapshot);
 
-        for (DetectedArrival d : detector.process(tripUpdates, fetchVehicleByTrip())) {
+        long repeatsBefore = detector.repeatsIgnored();
+        List<DetectedArrival> detected = detector.process(tripUpdates, fetchVehicleByTrip());
+        long newRepeats = detector.repeatsIgnored() - repeatsBefore;
+        repeats.addAndGet(newRepeats);
+        repeatsTotal.addAndGet(newRepeats);
+        for (DetectedArrival d : detected) {
             Arrival arrival = toArrival(d, snapshot);
             if (arrival == null) {
                 skipped.incrementAndGet();
@@ -211,17 +220,17 @@ public class ArrivalCollector {
 
     @Scheduled(initialDelay = 10, fixedRate = 10, timeUnit = TimeUnit.MINUTES)
     public void logSummary() {
-        log.info("Last 10 min: {} arrivals stored ({} with delay, {} with vehicle), {} skipped, {} waiting to be saved, "
-                        + "{} polls, {} failed polls, tracking {} trips",
+        log.info("Last 10 min: {} arrivals stored ({} with delay, {} with vehicle), {} skipped, {} repeats ignored, "
+                        + "{} waiting to be saved, {} polls, {} failed polls, tracking {} trips",
                 stored.getAndSet(0), withDelay.getAndSet(0), withVehicle.getAndSet(0), skipped.getAndSet(0),
-                pendingCount, polls.getAndSet(0), failedPolls.getAndSet(0), detector.trackedTrips());
+                repeats.getAndSet(0), pendingCount, polls.getAndSet(0), failedPolls.getAndSet(0), detector.trackedTrips());
     }
 
     public Status status() {
         return new Status(startedAt, lastSuccessfulPoll, lastFeedTime, lastArrivalStoredAt, tripsUnderWay,
                 detector.trackedTrips(), consecutiveFailedPolls, pendingCount, storedTotal.get(),
                 withDelayTotal.get(), withVehicleTotal.get(), skippedTotal.get(), droppedTotal.get(),
-                rejectedTotal.get());
+                rejectedTotal.get(), repeatsTotal.get());
     }
 
     /** Arrival row for a detected arrival, or null if its line or stop isn't collected (e.g. metro). */

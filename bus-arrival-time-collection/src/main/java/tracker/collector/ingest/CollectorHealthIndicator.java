@@ -96,6 +96,7 @@ public class CollectorHealthIndicator implements HealthIndicator {
         d.put("withDelayPercent", percent(s.withDelayTotal(), s.storedTotal()));
         d.put("withVehiclePercent", percent(s.withVehicleTotal(), s.storedTotal()));
         d.put("skippedSinceStart", s.skippedTotal());
+        d.put("repeatsIgnoredSinceStart", s.repeatsTotal());
         d.put("arrivalsWaitingToBeSaved", s.pendingArrivals());
         d.put("droppedSinceStart", s.droppedTotal());
         d.put("rejectedByDatabaseSinceStart", s.rejectedTotal());

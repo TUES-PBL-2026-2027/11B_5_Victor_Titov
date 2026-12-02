@@ -88,6 +88,55 @@ class ArrivalDetectorTest {
     }
 
     @Test
+    void stopThatReappearsAndDropsOutAgainIsOnlyCountedOnce() {
+        // seen on the real feed: the stop drops out, comes back about a minute later, then drops out again
+        feed(0, trip("T1", "S1", 10, "S2", 300));
+        assertThat(feed(15, trip("T1", "S2", 300))).extracting(DetectedArrival::stopId).containsExactly("S1");
+        assertThat(feed(30, trip("T1", "S1", 40, "S2", 300))).isEmpty();
+        assertThat(feed(45, trip("T1", "S2", 300))).isEmpty();
+        assertThat(detector.repeatsIgnored()).isEqualTo(1);
+        // the trip's other stops are still detected
+        assertThat(feed(310)).isEmpty();
+        assertThat(feed(325)).extracting(DetectedArrival::stopId).containsExactly("S2");
+    }
+
+    @Test
+    void tripThatComesBackAfterLookingFinishedDoesNotRepeatItsStops() {
+        feed(0, trip("T1", "S1", 10, "S2", 50, "S3", 600));
+        assertThat(feed(15, trip("T1", "S2", 50, "S3", 600))).extracting(DetectedArrival::stopId).containsExactly("S1");
+        assertThat(feed(30)).isEmpty();
+        // missing twice: finished, and S2 was due
+        assertThat(feed(45)).extracting(DetectedArrival::stopId).containsExactly("S2");
+        assertThat(detector.trackedTrips()).isZero();
+        // back again, still listing S2: tracked afresh, but S2 was already reached
+        assertThat(feed(60, trip("T1", "S2", 65, "S3", 600))).isEmpty();
+        assertThat(feed(75, trip("T1", "S3", 600))).isEmpty();
+        assertThat(detector.repeatsIgnored()).isEqualTo(1);
+    }
+
+    @Test
+    void reachedStopsAreRememberedAcrossATrackingRestart() {
+        feed(0, trip("T1", "S1", 10, "S2", 300));
+        assertThat(feed(15, trip("T1", "S2", 300))).extracting(DetectedArrival::stopId).containsExactly("S1");
+        feed(-120, trip("T1", "S1", -100, "S2", 300)); // clock jumped back: restart, S1 listed again
+        assertThat(feed(-105, trip("T1", "S2", 300))).isEmpty();
+        assertThat(detector.repeatsIgnored()).isEqualTo(1);
+    }
+
+    @Test
+    void sameTripIdTheNextDayIsCountedAgain() {
+        int day = 24 * 3600;
+        feed(0, trip("T1", "S1", 10, "S2", 100));
+        assertThat(feed(15, trip("T1", "S2", 100))).extracting(DetectedArrival::stopId).containsExactly("S1");
+        feed(30);
+        assertThat(feed(45)).extracting(DetectedArrival::stopId).containsExactly("S2");
+        // trip ids repeat daily; by then the memory has expired
+        feed(day, trip("T1", "S1", day + 10, "S2", day + 100));
+        assertThat(feed(day + 15, trip("T1", "S2", day + 100))).extracting(DetectedArrival::stopId).containsExactly("S1");
+        assertThat(detector.repeatsIgnored()).isZero();
+    }
+
+    @Test
     void skippedStopIsNotAnArrival() {
         feed(0, trip("T1", "S1", 10, "S2", 20, "S3", 300));
         var skipS1 = new TripPrediction("T1", "A94", null, List.of(
