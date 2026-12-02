@@ -1,12 +1,15 @@
 package tracker.collector.gtfs.schedule;
 
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.Optional;
 
 /**
@@ -55,6 +58,64 @@ public final class TripTimetable {
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    /**
+     * For each date from {@code from} to {@code to}, whether it runs the weekend timetable.
+     * Sofia's services have no names, so it is worked out from the calendar: a service that, while it
+     * is valid, runs on Saturdays and Sundays but hardly any weekdays is a weekend service (and the
+     * other way round), and a date runs the timetable most of its trips come from. Public holidays,
+     * which run weekend services, so count as weekend days. Services that run every day don't count;
+     * a date with only those falls back to Saturday/Sunday.
+     */
+    public Map<LocalDate, Boolean> weekendTimetableDays(LocalDate from, LocalDate to) {
+        List<LocalDate> dates = from.datesUntil(to.plusDays(1)).toList();
+        Map<String, Integer> tripsByService = new HashMap<>();
+        trips.values().forEach(t -> tripsByService.merge(t.serviceId(), 1, Integer::sum));
+
+        // leaning: +trips for weekend services, -trips for weekday services
+        Map<String, Integer> leaning = new HashMap<>();
+        tripsByService.forEach((service, tripCount) -> {
+            int first = -1, last = -1;
+            boolean[] active = new boolean[dates.size()];
+            for (int i = 0; i < dates.size(); i++) {
+                active[i] = calendar.isActive(service, dates.get(i));
+                if (active[i]) {
+                    if (first < 0) first = i;
+                    last = i;
+                }
+            }
+            if (first < 0) return;
+            int weekendDays = 0, weekendActive = 0, weekdays = 0, weekdaysActive = 0;
+            for (int i = first; i <= last; i++) {
+                if (isSaturdayOrSunday(dates.get(i))) {
+                    weekendDays++;
+                    if (active[i]) weekendActive++;
+                } else {
+                    weekdays++;
+                    if (active[i]) weekdaysActive++;
+                }
+            }
+            double weekendShare = weekendDays == 0 ? 0 : (double) weekendActive / weekendDays;
+            double weekdayShare = weekdays == 0 ? 0 : (double) weekdaysActive / weekdays;
+            double lean = weekendShare - weekdayShare;
+            if (lean > 0.5) leaning.put(service, tripCount);
+            else if (lean < -0.5) leaning.put(service, -tripCount);
+        });
+
+        Map<LocalDate, Boolean> weekend = new TreeMap<>();
+        for (LocalDate date : dates) {
+            long balance = 0;
+            for (var e : leaning.entrySet()) {
+                if (calendar.isActive(e.getKey(), date)) balance += e.getValue();
+            }
+            weekend.put(date, balance == 0 ? isSaturdayOrSunday(date) : balance > 0);
+        }
+        return weekend;
+    }
+
+    private static boolean isSaturdayOrSunday(LocalDate date) {
+        return date.getDayOfWeek() == DayOfWeek.SATURDAY || date.getDayOfWeek() == DayOfWeek.SUNDAY;
     }
 
     /** GTFS times count from "noon minus 12 hours", which stays correct on daylight-saving days. */

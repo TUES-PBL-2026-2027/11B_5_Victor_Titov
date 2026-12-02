@@ -3,6 +3,7 @@ package tracker.collector.ingest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -27,10 +28,12 @@ import tracker.collector.gtfs.schedule.GtfsStop;
 import tracker.collector.line.LineRepository;
 import tracker.collector.line.LineRepository.LineDefinition;
 import tracker.collector.line.TransportType;
+import tracker.collector.serviceday.DayType;
+import tracker.collector.serviceday.ServiceDayRepository;
 import tracker.collector.stop.StopRepository;
 
 /**
- * Keeps the current timetable in memory and the line and stop tables in sync with it.
+ * Keeps the current timetable in memory and the line, stop and service day tables in sync with it.
  * Loads at startup, then re-downloads every {@code collector.timetable-refresh-interval}
  * (the server doesn't say when it changed), or sooner if the collector sees unknown trips.
  */
@@ -41,6 +44,10 @@ public class TimetableService {
     private static final Logger log = LoggerFactory.getLogger(TimetableService.class);
     private static final Pattern STOP_CODE = Pattern.compile("\\d{4}");
     private static final Duration MIN_TIME_BETWEEN_EARLY_REFRESHES = Duration.ofMinutes(15);
+    /** How far ahead service days are stored when the timetable doesn't say how long it is valid. */
+    private static final int DAYS_AHEAD_WITHOUT_END_DATE = 60;
+    /** Upper limit on how far ahead service days are stored. */
+    private static final int MAX_DAYS_AHEAD = 400;
 
     /** A loaded timetable plus the database ids it maps to. */
     public record Snapshot(
@@ -53,16 +60,18 @@ public class TimetableService {
     private final GtfsScheduleClient scheduleClient;
     private final LineRepository lines;
     private final StopRepository stops;
+    private final ServiceDayRepository serviceDays;
     private final CollectorProperties properties;
     private final Clock clock;
     private final AtomicReference<Snapshot> current = new AtomicReference<>();
     private volatile boolean earlyRefreshRequested;
 
     public TimetableService(GtfsScheduleClient scheduleClient, LineRepository lines, StopRepository stops,
-                            CollectorProperties properties, Clock clock) {
+                            ServiceDayRepository serviceDays, CollectorProperties properties, Clock clock) {
         this.scheduleClient = scheduleClient;
         this.lines = lines;
         this.stops = stops;
+        this.serviceDays = serviceDays;
         this.properties = properties;
         this.clock = clock;
     }
@@ -120,17 +129,41 @@ public class TimetableService {
             stopNames.putIfAbsent(code, stop.name());
         }
         stops.upsert(stopNames);
+        int weekendDays = saveServiceDays(schedule);
 
         var unknownOverrides = new TreeSet<>(properties.electricBusRoutes());
         schedule.routes().forEach(r -> unknownOverrides.remove(r.routeId()));
         if (!unknownOverrides.isEmpty()) {
             log.warn("collector.electric-bus-routes has route ids not in the timetable: {}", unknownOverrides);
         }
-        log.info("Loaded timetable version {} in {} ms: {} trips, {} lines (stored as buses: {}), {} stops",
+        log.info("Loaded timetable version {} in {} ms: {} trips, {} lines (stored as buses: {}), {} stops, "
+                        + "{} weekend timetable days in the next 2 weeks",
                 schedule.feedInfo() != null ? schedule.feedInfo().version() : "?",
                 (System.nanoTime() - start) / 1_000_000, schedule.timetable().tripCount(),
-                lineIds.size(), electricBusLines, stopNames.size());
+                lineIds.size(), electricBusLines, stopNames.size(), weekendDays);
         return new Snapshot(schedule, lineIds, Map.copyOf(stopCodes), clock.instant());
+    }
+
+    /**
+     * Stores which timetable (weekday or weekend) each day runs, from yesterday to the end of the
+     * timetable's validity. Returns how many of the next 14 days run the weekend timetable, for the log.
+     */
+    private int saveServiceDays(GtfsSchedule schedule) {
+        LocalDate today = clock.instant().atZone(schedule.timezone()).toLocalDate();
+        LocalDate from = today.minusDays(1);
+        LocalDate end = schedule.feedInfo() != null ? schedule.feedInfo().endDate() : null;
+        LocalDate to = end != null && end.isAfter(from) ? end : today.plusDays(DAYS_AHEAD_WITHOUT_END_DATE);
+        if (to.isAfter(today.plusDays(MAX_DAYS_AHEAD))) to = today.plusDays(MAX_DAYS_AHEAD);
+
+        Map<LocalDate, DayType> dayTypes = new TreeMap<>();
+        schedule.timetable().weekendTimetableDays(from, to)
+                .forEach((day, weekend) -> dayTypes.put(day, weekend ? DayType.WEEKEND : DayType.WEEKDAY));
+        var summer = properties.summerTimetable();
+        serviceDays.save(dayTypes, today, summer.fromDay(), summer.toDay());
+        return (int) dayTypes.entrySet().stream()
+                .filter(e -> !e.getKey().isBefore(today) && e.getKey().isBefore(today.plusDays(14)))
+                .filter(e -> e.getValue() == DayType.WEEKEND)
+                .count();
     }
 
     TransportType transportType(GtfsRoute route) {

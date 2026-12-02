@@ -1,6 +1,9 @@
 spring:
   application:
     name: bus-arrival-time-collection
+  web:
+    error:
+      include-message: always      # tell API callers why a request was refused (e.g. a bad dayType)
   # Local defaults; overridden by SPRING_DATASOURCE_* env vars in Docker
   datasource:
     url: jdbc:postgresql://localhost:5432/transport
@@ -24,6 +27,11 @@ collector:
   # 60 = TB35, 73 = TB39, 74 = TB36, 123 = TB24, 288 = TB43, 801 = TB41, E186 = TB46
   electric-bus-routes: [TB35, TB39, TB36, TB24, TB43, TB41, TB46]
   max-pending-arrivals: 100000     # unsaved arrivals kept for retry while the database is down (~5 h, ~15 MB)
+  # Sofia's timetable data doesn't mark the summer timetable, so its dates are set here (month-day, every year).
+  # Changing them relabels all stored days at the next timetable load.
+  summer-timetable:
+    from: "07-01"
+    to: "08-31"
 
 # Hourly weather for Sofia from Open-Meteo (CC BY 4.0, no API key): model values for the city centre
 weather:
@@ -32,6 +40,13 @@ weather:
   latitude: 42.6977
   longitude: 23.3219
   refresh-interval: 1h
+
+api:
+  cors-allowed-origins: "*"        # web page addresses allowed to read /api/** from a browser; "*" = any
+
+server:
+  compression:
+    enabled: true                  # gzip JSON responses: a page of 10,000 arrivals shrinks from ~1.1 MB to ~80 kB
 
 management:
   endpoints:

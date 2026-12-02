@@ -3,6 +3,7 @@ package tracker.collector.ingest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -11,6 +12,8 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.MonthDay;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -29,6 +32,8 @@ import tracker.collector.gtfs.schedule.TestGtfsZip;
 import tracker.collector.line.LineRepository;
 import tracker.collector.line.LineRepository.LineDefinition;
 import tracker.collector.line.TransportType;
+import tracker.collector.serviceday.DayType;
+import tracker.collector.serviceday.ServiceDayRepository;
 import tracker.collector.stop.StopRepository;
 
 class TimetableServiceTest {
@@ -47,9 +52,11 @@ class TimetableServiceTest {
     private final GtfsScheduleClient scheduleClient = mock(GtfsScheduleClient.class);
     private final LineRepository lines = mock(LineRepository.class);
     private final StopRepository stops = mock(StopRepository.class);
+    private final ServiceDayRepository serviceDays = mock(ServiceDayRepository.class);
     private final TestClock clock = new TestClock(Instant.parse("2026-11-27T06:00:00Z"));
-    private final TimetableService service = new TimetableService(scheduleClient, lines, stops,
-            new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of("TB39"), 0), clock);
+    private final TimetableService service = new TimetableService(scheduleClient, lines, stops, serviceDays,
+            new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of("TB39"), 0,
+                    new CollectorProperties.SummerTimetable("06-15", "09-14")), clock);
 
     @BeforeEach
     void fakeDatabase() {
@@ -100,6 +107,21 @@ class TimetableServiceTest {
                 Map.entry("A0328", (short) 328), Map.entry("TB0328", (short) 328), Map.entry("A2193", (short) 2193));
         assertThat(snapshot.lineIdByRoute()).containsOnlyKeys("A4", "TB2", "TM29", "TB39");
         assertThat(snapshot.loadedAt()).isEqualTo(clock.instant());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void loadStoresEachDaysTimetableTypeFromYesterdayOnWithTheSummerDates() {
+        service.refreshIfDue(); // Friday 2026-11-27; this timetable has no trips or end date
+
+        ArgumentCaptor<Map<LocalDate, DayType>> days = ArgumentCaptor.forClass(Map.class);
+        verify(serviceDays).save(days.capture(), eq(LocalDate.parse("2026-11-27")),
+                eq(MonthDay.of(6, 15)), eq(MonthDay.of(9, 14)));
+        assertThat(days.getValue()).hasSize(62) // yesterday to 60 days ahead
+                .containsEntry(LocalDate.parse("2026-11-26"), DayType.WEEKDAY)
+                .containsEntry(LocalDate.parse("2026-11-28"), DayType.WEEKEND)
+                .containsEntry(LocalDate.parse("2026-11-30"), DayType.WEEKDAY)
+                .containsEntry(LocalDate.parse("2027-01-26"), DayType.WEEKDAY);
     }
 
     @Test

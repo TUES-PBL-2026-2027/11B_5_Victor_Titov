@@ -1,6 +1,7 @@
 package tracker.collector.stop;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,5 +26,14 @@ public class StopRepository {
                     ps.setShort(1, e.getKey());
                     ps.setString(2, e.getValue());
                 });
+    }
+
+    public List<Stop> findAll() {
+        return jdbc.query("SELECT code, name FROM stop ORDER BY code",
+                (rs, n) -> new Stop(rs.getShort("code"), rs.getString("name")));
+    }
+
+    public boolean exists(short code) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM stop WHERE code = ?)", Boolean.class, code));
     }
 }

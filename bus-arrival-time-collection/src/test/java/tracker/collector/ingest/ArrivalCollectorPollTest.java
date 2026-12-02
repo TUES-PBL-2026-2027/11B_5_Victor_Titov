@@ -61,7 +61,7 @@ class ArrivalCollectorPollTest {
 
     private ArrivalCollector collector(int maxPending) {
         return new ArrivalCollector(realtime, timetable, arrivals,
-                new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of(), maxPending), clock);
+                new CollectorProperties(true, Duration.ofSeconds(15), Duration.ofHours(6), Set.of(), maxPending, null), clock);
     }
 
     @BeforeEach

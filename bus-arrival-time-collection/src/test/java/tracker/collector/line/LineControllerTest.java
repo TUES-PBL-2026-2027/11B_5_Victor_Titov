@@ -2,32 +2,46 @@ package tracker.collector.line;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import java.time.Duration;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.List;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-import tracker.collector.arrival.Arrival;
+import tracker.collector.arrival.ArrivalPage;
+import tracker.collector.arrival.ArrivalQuery;
 import tracker.collector.arrival.ArrivalRepository;
+import tracker.collector.arrival.RecordedArrival;
+import tracker.collector.serviceday.DayType;
 
 class LineControllerTest {
 
     private final LineRepository lines = mock(LineRepository.class);
     private final ArrivalRepository arrivals = mock(ArrivalRepository.class);
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new LineController(lines, arrivals)).build();
+
+    @BeforeEach
+    void line7Exists() {
+        when(lines.exists((short) 7)).thenReturn(true);
+        when(arrivals.findPage(any())).thenReturn(new ArrivalPage(List.of(), null));
+    }
+
+    private ArrivalQuery askedFor() {
+        var query = ArgumentCaptor.forClass(ArrivalQuery.class);
+        verify(arrivals).findPage(query.capture());
+        return query.getValue();
+    }
 
     @Test
     void listsLines() throws Exception {
@@ -43,33 +57,55 @@ class LineControllerTest {
     }
 
     @Test
-    void arrivalsForARange() throws Exception {
-        var from = OffsetDateTime.parse("2026-11-27T08:00:00Z");
-        var to = OffsetDateTime.parse("2026-11-27T09:00:00Z");
-        when(arrivals.findByLine((short) 7, from, to)).thenReturn(List.of(
-                new Arrival((short) 7, (short) 328, (short) 120, (short) 2013, from.plusMinutes(5)),
-                new Arrival((short) 7, (short) 2193, null, null, from.plusMinutes(9))));
-        mvc.perform(get("/api/lines/7/arrivals").param("from", "2026-11-27T08:00:00Z").param("to", "2026-11-27T09:00:00Z"))
+    void arrivalsComeAsAPageWithTheDaysTimetable() throws Exception {
+        var t = OffsetDateTime.parse("2026-11-27T08:05:00Z");
+        when(arrivals.findPage(any())).thenReturn(new ArrivalPage(List.of(
+                new RecordedArrival((short) 7, (short) 328, (short) 120, (short) 2013, t, DayType.WEEKDAY, false),
+                new RecordedArrival((short) 7, (short) 2193, null, null, t.plusMinutes(4), DayType.WEEKDAY, false)),
+                t.plusMinutes(9)));
+        mvc.perform(get("/api/lines/7/arrivals"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].stopCode").value(328))
-                .andExpect(jsonPath("$[0].delaySeconds").value(120))
-                .andExpect(jsonPath("$[0].vehicleNo").value(2013))
-                .andExpect(jsonPath("$[1].delaySeconds").doesNotExist());
+                .andExpect(jsonPath("$.arrivals[0].stopCode").value(328))
+                .andExpect(jsonPath("$.arrivals[0].delaySeconds").value(120))
+                .andExpect(jsonPath("$.arrivals[0].vehicleNo").value(2013))
+                .andExpect(jsonPath("$.arrivals[0].dayType").value("WEEKDAY"))
+                .andExpect(jsonPath("$.arrivals[0].summer").value(false))
+                .andExpect(jsonPath("$.arrivals[1].delaySeconds").doesNotExist())
+                .andExpect(jsonPath("$.nextFrom").value("2026-11-27T08:14:00Z"));
     }
 
     @Test
-    void arrivalsDefaultToTheLast24Hours() throws Exception {
+    void withoutParametersTheWholeHistoryIsAskedForInDefaultPages() throws Exception {
         mvc.perform(get("/api/lines/7/arrivals")).andExpect(status().isOk());
-        var from = ArgumentCaptor.forClass(OffsetDateTime.class);
-        var to = ArgumentCaptor.forClass(OffsetDateTime.class);
-        verify(arrivals).findByLine(eq((short) 7), from.capture(), to.capture());
-        assertThat(Duration.between(from.getValue(), to.getValue())).isEqualTo(Duration.ofDays(1));
-        assertThat(Duration.between(to.getValue(), OffsetDateTime.now(ZoneOffset.UTC)).abs()).isLessThan(Duration.ofMinutes(1));
+        assertThat(askedFor()).isEqualTo(new ArrivalQuery((short) 7, null, null, null, null, null, ArrivalQuery.DEFAULT_LIMIT));
     }
 
     @Test
-    void badLineIdIsABadRequest() throws Exception {
+    void filtersArePassedOn() throws Exception {
+        mvc.perform(get("/api/lines/7/arrivals")
+                        .param("from", "2026-11-27T08:00:00Z").param("to", "2026-11-28T08:00:00+02:00")
+                        .param("dayType", "weekend").param("summer", "false").param("stop", "6264").param("limit", "500"))
+                .andExpect(status().isOk());
+        assertThat(askedFor()).isEqualTo(new ArrivalQuery((short) 7, (short) 6264,
+                OffsetDateTime.parse("2026-11-27T08:00:00Z"), OffsetDateTime.parse("2026-11-28T08:00:00+02:00"),
+                DayType.WEEKEND, false, 500));
+    }
+
+    @Test
+    void invalidRequestsAreRefused() throws Exception {
         mvc.perform(get("/api/lines/abc/arrivals")).andExpect(status().isBadRequest());
-        verify(arrivals, org.mockito.Mockito.never()).findByLine(any(Short.class), any(), any());
+        mvc.perform(get("/api/lines/7/arrivals").param("dayType", "holiday")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/lines/7/arrivals").param("summer", "maybe")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/lines/7/arrivals").param("limit", "0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/lines/7/arrivals").param("limit", "50001")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/lines/7/arrivals").param("from", "2026-11-28T00:00:00Z").param("to", "2026-11-27T00:00:00Z"))
+                .andExpect(status().isBadRequest());
+        verify(arrivals, never()).findPage(any());
+    }
+
+    @Test
+    void unknownLineIsNotFound() throws Exception {
+        mvc.perform(get("/api/lines/8/arrivals")).andExpect(status().isNotFound());
+        verify(arrivals, never()).findPage(any());
     }
 }

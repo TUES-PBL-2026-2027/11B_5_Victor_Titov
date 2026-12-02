@@ -30,6 +30,10 @@ public class LineRepository {
                 .list();
     }
 
+    public boolean exists(short id) {
+        return jdbc.sql("SELECT EXISTS (SELECT 1 FROM line WHERE id = ?)").params(id).query(Boolean.class).single();
+    }
+
     /**
      * Makes the line table match the timetable and returns line ids by route id.
      * Lines that disappeared from the timetable are kept, because stored arrivals refer to them.
