@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -28,6 +29,10 @@ public class TimetableRepository {
 
     /** A platform on a line's route. */
     public record Platform(String stopId, Stop stop) {
+    }
+
+    /** @param shapeId its path on the map, or null */
+    public record TripRoute(String tripId, String routeId, int direction, String headsign, String shapeId, List<String> stopIds) {
     }
 
     /** When a trip is at a stop, in seconds from the start of the service day. */
@@ -95,31 +100,88 @@ public class TimetableRepository {
         return headsigns;
     }
 
-    /**
-     * The stops to show for a line: those of its most common route on this service day, or in the whole timetable if
-     * it doesn't run that day. With a stop code, the most common route through that stop is preferred, because
-     * some lines have branches.
-     */
+    /** The stops of {@link #usualRoute}, in travel order. Empty if the line doesn't run in this direction. */
     public List<Platform> route(String routeId, int direction, Instant now, String throughStopCode) {
+        return usualRoute(routeId, direction, now, throughStopCode).map(route -> {
+            Map<String, Stop> stops = new HashMap<>();
+            jdbc.sql("SELECT * FROM stop WHERE stop_id = ANY (CAST(:ids AS text[]))")
+                    .param("ids", route.stopIds().toArray(String[]::new))
+                    .query(rs -> {
+                        stops.put(rs.getString("stop_id"), stop(rs, 0));
+                    });
+            return route.stopIds().stream().map(id -> new Platform(id, stops.get(id))).toList();
+        }).orElse(List.of());
+    }
+
+    /**
+     * The route to show for a line: the most common one on this service day, or in the whole timetable if it doesn't
+     * run that day. With a stop code, the most common route through that stop is preferred, because some lines
+     * have branches. The trip is one of those that take this route.
+     */
+    public Optional<TripRoute> usualRoute(String routeId, int direction, Instant now, String throughStopCode) {
+        return usualRoutes("t.route_id = :route AND t.direction_id = :direction",
+                Map.of("route", routeId, "direction", direction), now, throughStopCode).stream().findFirst();
+    }
+
+    /** The usual route of every line in every direction. */
+    public List<TripRoute> usualRoutes(Instant now) {
+        return usualRoutes("true", Map.of(), now, null);
+    }
+
+    private List<TripRoute> usualRoutes(String condition, Map<String, ?> params, Instant now, String throughStopCode) {
         return jdbc.sql("""
                         WITH trips AS (
-                            SELECT array_agg(st.stop_id ORDER BY st.stop_sequence) AS stop_ids,
+                            SELECT t.trip_id, t.route_id, t.direction_id, t.trip_headsign, t.shape_id,
+                                   array_agg(st.stop_id ORDER BY st.stop_sequence) AS stop_ids,
                                    bool_or(s.stop_code = :through) AS through,
                                    EXISTS (SELECT FROM service_date sd WHERE sd.service_id = t.service_id AND sd.date = :day) AS runs
                             FROM trip t JOIN stop_time st USING (trip_id) JOIN stop s USING (stop_id)
-                            WHERE t.route_id = :route AND t.direction_id = :direction
+                            WHERE %s
                             GROUP BY t.trip_id
-                        ), most_common AS (
-                            SELECT stop_ids FROM trips GROUP BY stop_ids
-                            ORDER BY bool_or(through) DESC NULLS LAST, count(*) FILTER (WHERE runs) DESC, count(*) DESC, stop_ids
-                            LIMIT 1
+                        ), routes AS (
+                            SELECT route_id, direction_id, stop_ids, mode() WITHIN GROUP (ORDER BY shape_id) AS shape_id,
+                                   min(trip_id) AS trip_id, min(trip_headsign) AS trip_headsign,
+                                   bool_or(through) AS through, count(*) FILTER (WHERE runs) AS today, count(*) AS total
+                            FROM trips GROUP BY route_id, direction_id, stop_ids
                         )
-                        SELECT s.* FROM most_common, unnest(stop_ids) WITH ORDINALITY AS x(stop_id, position)
-                        JOIN stop s USING (stop_id) ORDER BY position
+                        SELECT DISTINCT ON (route_id, direction_id) * FROM routes
+                        ORDER BY route_id, direction_id, through DESC NULLS LAST, today DESC, total DESC, stop_ids
+                        """.formatted(condition))
+                .param("day", ServiceDay.at(now)).param("through", throughStopCode, Types.VARCHAR).params(params)
+                .query(TimetableRepository::tripRoute).list();
+    }
+
+    /** The route of each of these trips. Unknown trips are left out. */
+    public List<TripRoute> tripRoutes(Collection<String> tripIds) {
+        return jdbc.sql("""
+                        SELECT t.trip_id, t.route_id, t.direction_id, t.trip_headsign, t.shape_id,
+                               array_agg(st.stop_id ORDER BY st.stop_sequence) AS stop_ids
+                        FROM trip t JOIN stop_time st USING (trip_id)
+                        WHERE t.trip_id = ANY (CAST(:ids AS text[])) GROUP BY t.trip_id
                         """)
-                .param("route", routeId).param("direction", direction).param("day", ServiceDay.at(now))
-                .param("through", throughStopCode, Types.VARCHAR)
-                .query((rs, n) -> new Platform(rs.getString("stop_id"), stop(rs, n))).list();
+                .param("ids", tripIds.toArray(String[]::new)).query(TimetableRepository::tripRoute).list();
+    }
+
+    /** The points of these paths, in order, by shape id. */
+    public Map<String, List<Position>> shapes(Collection<String> shapeIds) {
+        Map<String, List<Position>> shapes = new HashMap<>();
+        jdbc.sql("SELECT shape_id, lat, lon FROM shape_point WHERE shape_id = ANY (CAST(:ids AS text[])) ORDER BY shape_id, seq")
+                .param("ids", shapeIds.toArray(String[]::new))
+                .query(rs -> {
+                    shapes.computeIfAbsent(rs.getString(1), s -> new ArrayList<>()).add(new Position(rs.getDouble(2), rs.getDouble(3)));
+                });
+        return shapes;
+    }
+
+    /** Where these platforms are, by stop id. */
+    public Map<String, Position> stopPositions(Collection<String> stopIds) {
+        Map<String, Position> positions = new HashMap<>();
+        jdbc.sql("SELECT stop_id, stop_lat, stop_lon FROM stop WHERE stop_id = ANY (CAST(:ids AS text[]))")
+                .param("ids", stopIds.toArray(String[]::new))
+                .query(rs -> {
+                    positions.put(rs.getString(1), new Position(rs.getDouble(2), rs.getDouble(3)));
+                });
+        return positions;
     }
 
     public List<ScheduledArrival> arrivalsAtStop(String code, Instant from, Instant to) {
@@ -176,17 +238,6 @@ public class TimetableRepository {
                 .query(Integer.class).single();
     }
 
-    /** Of these trips, the ones that go this way, with their destination. */
-    public Map<String, String> headsigns(Collection<String> tripIds, int direction) {
-        Map<String, String> headsigns = new LinkedHashMap<>();
-        jdbc.sql("SELECT trip_id, trip_headsign FROM trip WHERE trip_id = ANY (CAST(:ids AS text[])) AND direction_id = :direction")
-                .param("ids", tripIds.toArray(String[]::new)).param("direction", direction)
-                .query(rs -> {
-                    headsigns.put(rs.getString(1), rs.getString(2));
-                });
-        return headsigns;
-    }
-
     /** The code of each of these platforms. */
     public Map<String, String> stopCodes(Collection<String> stopIds) {
         Map<String, String> codes = new LinkedHashMap<>();
@@ -200,6 +251,11 @@ public class TimetableRepository {
 
     private static Stop stop(ResultSet rs, int row) throws SQLException {
         return new Stop(rs.getString("stop_code"), rs.getString("stop_name"), rs.getDouble("stop_lat"), rs.getDouble("stop_lon"));
+    }
+
+    private static TripRoute tripRoute(ResultSet rs, int row) throws SQLException {
+        return new TripRoute(rs.getString("trip_id"), rs.getString("route_id"), rs.getInt("direction_id"),
+                rs.getString("trip_headsign"), rs.getString("shape_id"), List.of((String[]) rs.getArray("stop_ids").getArray()));
     }
 
     private static Line line(ResultSet rs, int row) throws SQLException {

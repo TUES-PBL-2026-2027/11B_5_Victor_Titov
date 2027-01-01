@@ -20,7 +20,7 @@ public final class ServiceDay {
     }
 
     /** The service day at this time. Trips after midnight belong to the day before, until 04:00. */
-    static LocalDate at(Instant time) {
+    public static LocalDate at(Instant time) {
         return time.atZone(SOFIA).minusHours(4).toLocalDate();
     }
 }

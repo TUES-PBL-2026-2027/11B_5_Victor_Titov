@@ -30,7 +30,6 @@ import org.springframework.transaction.annotation.Transactional;
 import tracker.backend.gtfs.GtfsFeedException;
 import tracker.backend.gtfs.GtfsZip;
 import tracker.backend.timetable.Directions.Pattern;
-import tracker.backend.timetable.Directions.Position;
 
 /** Replaces the timetable tables with the contents of a static GTFS ZIP. */
 @Component

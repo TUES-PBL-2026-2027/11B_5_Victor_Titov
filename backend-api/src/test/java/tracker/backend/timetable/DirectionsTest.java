@@ -10,7 +10,6 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import tracker.backend.timetable.Directions.Pattern;
-import tracker.backend.timetable.Directions.Position;
 
 /** Stops a1..a6 lie west to east, and b1..b6 are across the street from them. */
 class DirectionsTest {

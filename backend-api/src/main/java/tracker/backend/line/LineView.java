@@ -7,6 +7,7 @@ import tracker.backend.alert.AlertView;
 import tracker.backend.arrival.Arrival;
 import tracker.backend.timetable.Line;
 import tracker.backend.timetable.Stop;
+import tracker.backend.vehicle.Vehicle;
 
 /**
  * A line in one direction.
@@ -25,13 +26,5 @@ public record LineView(Line line, int direction, Instant updatedAt, List<Directi
 
     /** The line's next arrivals at one of its stops, soonest first. */
     public record StopArrivals(Stop stop, List<Arrival> arrivals) {
-    }
-
-    /**
-     * @param tripId       the same as in the arrivals of this vehicle
-     * @param nextStopCode the stop it is heading to. Not among the line's stops if the vehicle is on a branch.
-     */
-    public record Vehicle(String vehicleId, String tripId, String headsign, double lat, double lon, String nextStopCode,
-                          Instant reportedAt) {
     }
 }

@@ -20,9 +20,6 @@ final class Directions {
     record Pattern(String routeId, List<String> stopIds) {
     }
 
-    record Position(double lat, double lon) {
-    }
-
     private Directions() {
     }
 

@@ -3,8 +3,8 @@
 Serves live public transport arrivals in Sofia, by stop and by line, to the web app. It has its own
 PostgreSQL database for the timetable and doesn't depend on the collector in `bus-arrival-time-collection`.
 
-**Status:** version 1 is complete: arrivals by stop and by line, live updates and alerts. Map data, sign-in with synced
-favorites and traffic predictions come later.
+**Status:** arrivals by stop and by line, live updates, alerts and map data work. Sign-in with synced favorites and
+traffic predictions come later.
 
 ## Run
 
@@ -40,6 +40,10 @@ display. Browsers can call the API from pages on any address (limit that with `a
 | `/api/stops/{code}/stream` | the same as `/arrivals`, updated live |
 | `/api/lines/{routeId}/stream?dir=0` | the same as the line view, updated live |
 | `/api/alerts` | all current service changes |
+| `/api/vehicles` | all vehicles on the road, for the map |
+| `/api/vehicles/stream` | the same, updated live |
+| `/api/paths` | the routes of all lines, to draw on the map |
+| `/api/lines/{routeId}/path?dir=0` | the route of one line (also takes `stop`, like the line view) |
 
 - `code` is the 4 digits on the stop's sign (`0744`), or the station id for the metro (`M7`).
 - `routeId` identifies a line. Its `name` doesn't: bus 11 and tram 11 both exist.
@@ -93,7 +97,42 @@ Arrivals cover the next 24 hours, so late in the evening the list continues with
 ### Lines
 
 The line view has the same arrivals under `stops[].arrivals`, in travel order, and the vehicles on the road
-under `vehicles`. A vehicle's `tripId` matches its arrivals, and `nextStopCode` is the stop it is heading to.
+under `vehicles`, in the same format as on the map.
+
+### Map
+
+`GET /api/vehicles` has every vehicle in the city:
+
+```json
+{
+  "updatedAt": "2027-01-01T13:35:36Z",
+  "vehicles": [
+    {
+      "vehicleId": "A1013", "tripId": "...", "routeId": "A7", "direction": 1, "headsign": "БОЯНСКА ЦЪРКВА",
+      "lat": 42.678509, "lon": 23.284286, "nextStopCode": "0875",
+      "progress": 0.25, "bearing": 232, "reportedAt": "2027-01-01T13:35:33Z"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `routeId` | look up the line's name, type and color in `/api/lines` |
+| `tripId` | the same as in the arrivals of this vehicle |
+| `lat`, `lon` | as reported by its GPS |
+| `progress` | how far it is from the previous stop (0) to `nextStopCode` (1) |
+| `bearing` | the direction it is facing, in degrees clockwise from north. Worked out from its route, as Sofia doesn't send it. |
+
+`progress` and `bearing` are `null` for a vehicle more than 50 m off its route, e.g. on a detour. The metro has no
+live data, so it has no vehicles.
+
+`GET /api/paths` has one entry per line and direction: `{"routeId": "TM22", "direction": 0, "points": [[42.69711, 23.28451], ...]}`.
+The points are `[latitude, longitude]` (MapLibre wants them the other way round), from the first stop to the last, and
+within 2 m of the original path. It is about 160 KB compressed and changes at most daily, so load it once.
+
+**Stops near the user** have no address here: the app calculates them on the device from `/api/stops`, so that the
+user's location is never sent.
 
 ### Live updates
 

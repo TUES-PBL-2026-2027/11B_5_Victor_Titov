@@ -72,6 +72,7 @@ class ApiTest {
     @Autowired TimetableImporter importer;
     @MockitoBean LiveFeeds liveFeeds;
     private MockMvc mvc;
+    private static int loads;
 
     @BeforeEach
     void westboundBusIsFourMinutesLate(@Autowired WebApplicationContext context) {
@@ -80,13 +81,13 @@ class ApiTest {
         when(liveFeeds.current()).thenReturn(new LiveData(
                 Map.of("west", new TripPrediction("west", "A1", NOW,
                         List.of(new StopPrediction("A0007", Instant.parse("2027-01-04T06:24:00Z"), false)), false)),
-                Map.of("west", new VehiclePosition("A2013", "west", "A1", 42.701, 23.35, "A0007", NOW)),
+                Map.of("west", new VehiclePosition("A2013", "west", "A1", 42.7001, 23.375, "A0007", NOW)),
                 List.of(), NOW));
     }
 
     private void load(TestGtfs gtfs) {
         try (var zip = new GtfsZip(gtfs.writeTo(dir.resolve("gtfs.zip")))) {
-            importer.replaceWith(zip, "test");
+            importer.replaceWith(zip, "test " + ++loads);
         }
     }
 
@@ -160,7 +161,9 @@ class ApiTest {
                 .andExpect(jsonPath("$.vehicles", hasSize(1)))
                 .andExpect(jsonPath("$.vehicles[0].vehicleId").value("A2013"))
                 .andExpect(jsonPath("$.vehicles[0].tripId").value("west"))
-                .andExpect(jsonPath("$.vehicles[0].nextStopCode").value("0007"));
+                .andExpect(jsonPath("$.vehicles[0].nextStopCode").value("0007"))
+                .andExpect(jsonPath("$.vehicles[0].progress").value(0.25))
+                .andExpect(jsonPath("$.vehicles[0].bearing").value(270));
         ok("/api/lines/A1") // direction 0 by default
                 .andExpect(jsonPath("$.stops[*].stop.code", contains("0007", "0008")))
                 .andExpect(jsonPath("$.vehicles", hasSize(0)));
@@ -179,6 +182,38 @@ class ApiTest {
         ok("/api/lines/A1?dir=0").andExpect(jsonPath("$.stops[*].stop.code", contains("0007", "0008")));
         ok("/api/lines/A1?dir=0&stop=0010").andExpect(jsonPath("$.stops[*].stop.code", contains("0007", "0010", "0008")));
         ok("/api/lines/A1?dir=0&stop=9999").andExpect(jsonPath("$.stops[*].stop.code", contains("0007", "0008")));
+    }
+
+    @Test
+    void mapShowsTheVehiclesOfAllLines() throws Exception {
+        ok("/api/vehicles").andExpect(jsonPath("$.updatedAt").value("2027-01-04T06:05:00Z"))
+                .andExpect(jsonPath("$.vehicles", hasSize(1)))
+                .andExpect(jsonPath("$.vehicles[0].routeId").value("A1"))
+                .andExpect(jsonPath("$.vehicles[0].direction").value(1))
+                .andExpect(jsonPath("$.vehicles[0].headsign").value("ЗАПАД"))
+                .andExpect(jsonPath("$.vehicles[0].lat").value(42.7001))
+                .andExpect(jsonPath("$.vehicles[0].bearing").value(270));
+    }
+
+    @Test
+    void mapShowsTheRoutesOfAllLinesOrOne() throws Exception {
+        ok("/api/paths").andExpect(jsonPath("$[*].routeId", contains("A1", "A1", "M1")))
+                .andExpect(jsonPath("$[*].direction", contains(0, 1, 0)))
+                .andExpect(jsonPath("$[0].points[*][1]", contains(23.3, 23.4)))
+                .andExpect(header().string("Cache-Control", containsString("max-age=3600")));
+        // Without a path in the data: straight from stop to stop
+        ok("/api/lines/A1/path?dir=1").andExpect(jsonPath("$.points[*][1]", contains(23.4, 23.3)));
+        mvc.perform(get("/api/lines/M1/path?dir=1")).andExpect(status().isNotFound());
+
+        load(TestGtfs.small().file("shapes.txt", """
+                shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence
+                P1,42.70,23.30,1
+                P1,42.72,23.35,2
+                P1,42.70,23.40,3
+                P1,42.70,23.60,4
+                """));
+        // A new timetable is used at once, and the part after the last stop is cut off
+        ok("/api/paths").andExpect(jsonPath("$[0].points[*][1]", contains(23.3, 23.35, 23.4)));
     }
 
     @Test

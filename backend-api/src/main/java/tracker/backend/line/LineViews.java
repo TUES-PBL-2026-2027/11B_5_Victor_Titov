@@ -4,7 +4,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,13 +17,12 @@ import tracker.backend.alert.Alerts;
 import tracker.backend.arrival.Arrival;
 import tracker.backend.arrival.ArrivalCalculator;
 import tracker.backend.arrival.ArrivalCalculator.Upcoming;
-import tracker.backend.gtfs.VehiclePosition;
 import tracker.backend.line.LineView.Direction;
 import tracker.backend.line.LineView.StopArrivals;
-import tracker.backend.line.LineView.Vehicle;
 import tracker.backend.live.LiveData;
 import tracker.backend.live.LiveFeeds;
 import tracker.backend.timetable.TimetableRepository;
+import tracker.backend.vehicle.Vehicles;
 
 @Service
 public class LineViews {
@@ -36,13 +34,16 @@ public class LineViews {
     private final TimetableRepository timetable;
     private final LiveFeeds liveFeeds;
     private final ArrivalCalculator calculator;
+    private final Vehicles vehicles;
     private final Alerts alerts;
     private final Clock clock;
 
-    public LineViews(TimetableRepository timetable, LiveFeeds liveFeeds, ArrivalCalculator calculator, Alerts alerts, Clock clock) {
+    public LineViews(TimetableRepository timetable, LiveFeeds liveFeeds, ArrivalCalculator calculator, Vehicles vehicles,
+                     Alerts alerts, Clock clock) {
         this.timetable = timetable;
         this.liveFeeds = liveFeeds;
         this.calculator = calculator;
+        this.vehicles = vehicles;
         this.alerts = alerts;
         this.clock = clock;
     }
@@ -72,19 +73,7 @@ public class LineViews {
                     directions.entrySet().stream().map(d -> new Direction(d.getKey(), d.getValue())).toList(),
                     timetable.route(routeId, direction, now, stopCode).stream()
                             .map(p -> new StopArrivals(p.stop(), byStop.getOrDefault(p.stopId(), List.of()))).toList(),
-                    vehicles(routeId, direction, live), alerts.ofLine(routeId, live));
+                    vehicles.ofLine(routeId, direction, live), alerts.ofLine(routeId, live));
         });
-    }
-
-    private List<Vehicle> vehicles(String routeId, int direction, LiveData live) {
-        List<VehiclePosition> onLine = live.vehicles().values().stream().filter(v -> v.routeId().equals(routeId)).toList();
-        Map<String, String> headsigns = timetable.headsigns(onLine.stream().map(VehiclePosition::tripId).toList(), direction);
-        Map<String, String> codes = timetable.stopCodes(onLine.stream().map(VehiclePosition::nextStopId).toList());
-        return onLine.stream()
-                .filter(v -> headsigns.containsKey(v.tripId()))
-                .map(v -> new Vehicle(v.vehicleId(), v.tripId(), headsigns.get(v.tripId()), v.lat(), v.lon(),
-                        codes.get(v.nextStopId()), v.reportedAt()))
-                .sorted(Comparator.comparing(Vehicle::vehicleId))
-                .toList();
     }
 }
