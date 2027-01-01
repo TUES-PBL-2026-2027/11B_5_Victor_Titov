@@ -89,7 +89,8 @@ final class GtfsRealtimeParser {
     private static Map<String, String> translations(TranslatedString text) {
         Map<String, String> byLanguage = new HashMap<>();
         for (var t : text.getTranslationList()) {
-            if (!t.getText().isBlank()) byLanguage.put(t.getLanguage(), t.getText());
+            String plain = PlainText.fromHtml(t.getText());
+            if (!plain.isEmpty()) byLanguage.put(t.getLanguage(), plain);
         }
         return Map.copyOf(byLanguage);
     }

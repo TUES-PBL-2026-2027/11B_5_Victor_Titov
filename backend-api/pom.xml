@@ -36,6 +36,12 @@
             <artifactId>gtfs-realtime-bindings</artifactId>
             <version>0.2.0</version>
         </dependency>
+        <!-- Turns the HTML in Sofia's alerts into plain text -->
+        <dependency>
+            <groupId>org.jsoup</groupId>
+            <artifactId>jsoup</artifactId>
+            <version>1.24.1</version>
+        </dependency>
         <!-- Reads the CSV files in the static GTFS ZIP -->
         <dependency>
             <groupId>org.apache.commons</groupId>

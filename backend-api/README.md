@@ -3,7 +3,8 @@
 Serves live public transport arrivals in Sofia, by stop and by line, to the web app. It has its own
 PostgreSQL database for the timetable and doesn't depend on the collector in `bus-arrival-time-collection`.
 
-**Status:** arrivals by stop and by line work. Live updates (Server-Sent Events) and alerts come next.
+**Status:** version 1 is complete: arrivals by stop and by line, live updates and alerts. Map data, sign-in with synced
+favorites and traffic predictions come later.
 
 ## Run
 
@@ -36,6 +37,9 @@ display. Browsers can call the API from pages on any address (limit that with `a
 | `/api/stops/{code}/arrivals` | the next 5 arrivals of each line at a stop |
 | `/api/lines` | every line that has trips |
 | `/api/lines/{routeId}?dir=0` | a line's stops with their next 3 arrivals, and its vehicles |
+| `/api/stops/{code}/stream` | the same as `/arrivals`, updated live |
+| `/api/lines/{routeId}/stream?dir=0` | the same as the line view, updated live |
+| `/api/alerts` | all current service changes |
 
 - `code` is the 4 digits on the stop's sign (`0744`), or the station id for the metro (`M7`).
 - `routeId` identifies a line. Its `name` doesn't: bus 11 and tram 11 both exist.
@@ -81,8 +85,8 @@ display. Browsers can call the API from pages on any address (limit that with `a
 | `type` | `BUS`, `TRAM`, `TROLLEYBUS` or `METRO` |
 | `updatedAt` | when the live data was downloaded; `null` if there is none and all times come from the timetable |
 
-Sofia sometimes leaves out the last stops of a trip. Their `gtfsTime` is then the timetable's time plus the delay
-at the last predicted stop, as the GTFS-Realtime standard says.
+Sofia's predictions sometimes leave out stops that are still ahead of the vehicle. Their `gtfsTime` is then the
+timetable's time plus the vehicle's delay.
 
 Arrivals cover the next 24 hours, so late in the evening the list continues with tomorrow's first trips.
 
@@ -90,6 +94,39 @@ Arrivals cover the next 24 hours, so late in the evening the list continues with
 
 The line view has the same arrivals under `stops[].arrivals`, in travel order, and the vehicles on the road
 under `vehicles`. A vehicle's `tripId` matches its arrivals, and `nextStopCode` is the stop it is heading to.
+
+### Live updates
+
+The `/stream` addresses use Server-Sent Events. They send the whole view at once, and again every 15 seconds,
+after each download of the live data:
+
+```js
+const page = new EventSource("http://localhost:8081/api/stops/2327/stream");
+page.onmessage = (event) => show(JSON.parse(event.data));
+// when leaving the page:
+page.close();
+```
+
+The browser reconnects by itself if the connection drops. It doesn't after a 404 (unknown stop or line).
+Behind a reverse proxy, turn off response buffering for these addresses, or updates arrive late.
+
+### Alerts
+
+The stop and line views have the alerts that concern them under `alerts`. A stop shows those of all lines that serve it.
+
+```json
+{
+  "id": "...",
+  "effect": "STOP_MOVED",
+  "title": {},
+  "text": {"bg": "Oт 04:30 ч. на 08.12.2026 г. ...", "en": "From 04:30 on December 8, 2026 ..."},
+  "lines": [{"routeId": "...", "name": "72", "type": "BUS", "color": "..."}]
+}
+```
+
+- `text` is plain text with line breaks, converted from the HTML that Sofia sends. Show it with `white-space: pre-line`.
+- `title` is empty so far, because Sofia doesn't send titles. `effect` can serve as one, e.g. `DETOUR` or `STOP_MOVED`.
+- Sofia repeats an alert for every line it affects. Here it is one alert with all its `lines`.
 
 ## Timetable
 

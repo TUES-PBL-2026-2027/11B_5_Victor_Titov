@@ -144,7 +144,7 @@ class LiveFeedsTest {
     void manyUnknownTripsAskForANewTimetable() {
         var timetable = mock(TimetableRepository.class);
         var service = mock(TimetableService.class);
-        var polling = new LivePolling(feeds, timetable, service);
+        var polling = new LivePolling(feeds, timetable, service, event -> { });
 
         polling.checkThatTheTimetableKnowsTheTrips(); // no live data yet
         poll();

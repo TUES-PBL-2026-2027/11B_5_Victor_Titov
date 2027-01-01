@@ -54,8 +54,14 @@ class ArrivalCalculatorTest {
     }
 
     private static LiveData live(TripPrediction prediction, boolean vehicle) {
+        return live(prediction, vehicle ? "S" : null);
+    }
+
+    /** With a vehicle heading to this stop, or without a vehicle. */
+    private static LiveData live(TripPrediction prediction, String nextStopId) {
         return new LiveData(prediction == null ? Map.of() : Map.of("T", prediction),
-                vehicle ? Map.of("T", new VehiclePosition("V", "T", "A1", 42.7, 23.3, "S", NOW)) : Map.of(), List.of(), NOW);
+                nextStopId != null ? Map.of("T", new VehiclePosition("V", "T", "A1", 42.7, 23.3, nextStopId, NOW)) : Map.of(),
+                List.of(), NOW);
     }
 
     private List<Arrival> arrivals(LiveData live, Instant now, ScheduledArrival... scheduled) {
@@ -89,8 +95,21 @@ class ArrivalCalculatorTest {
     }
 
     @Test
-    void vehicleWithoutAPredictionIsNotLiveBecauseTheTimeIsTheTimetables() {
-        assertThat(arrivals(live(null, true))).containsExactly(arrival(TEN, false));
+    void vehicleWithoutAPredictionIsLive() { // seen at the start of trips
+        assertThat(arrivals(live(null, "BEFORE"))).containsExactly(arrival(TEN, true));
+        assertThat(arrivals(live(null, "BEFORE"), TEN.minusSeconds(120), scheduled("T", TEN))).containsExactly(arrival(TEN.plusSeconds(180), true));
+        assertThat(arrivals(live(null, "AFTER"))).isEmpty();
+        Instant tomorrow = TEN.plus(Duration.ofDays(1));
+        assertThat(arrivals(live(null, "BEFORE"), NOW, scheduled("T", tomorrow))).containsExactly(arrival(tomorrow, false));
+    }
+
+    @Test
+    void vehicleWaitingAtItsFirstStopIsShownUntilItDeparts() {
+        when(timetable.stopTimes(Set.of("T"))).thenReturn(Map.of("T", Map.of(
+                "S", new StopTime(1, 10 * 3600), "AFTER", new StopTime(2, 10 * 3600 + 5 * 60))));
+        LiveData waiting = live(prediction(at("AFTER", TEN.plusSeconds(300))), "AFTER");
+        assertThat(arrivals(waiting)).containsExactly(arrival(TEN, true));
+        assertThat(arrivals(waiting, TEN.plusSeconds(1), scheduled("T", TEN))).isEmpty();
     }
 
     @Test
@@ -102,7 +121,7 @@ class ArrivalCalculatorTest {
 
     @Test
     void vehicleThatPassedEarlyIsGone() {
-        assertThat(arrivals(live(prediction(at("AFTER", TEN.minusSeconds(60))), true))).isEmpty();
+        assertThat(arrivals(live(prediction(at("AFTER", TEN.minusSeconds(60))), "AFTER"))).isEmpty();
     }
 
     @Test
@@ -128,7 +147,16 @@ class ArrivalCalculatorTest {
         Instant fourMinutesLate = TEN.minusSeconds(300 - 240);
         assertThat(arrivals(live(prediction(at("BEFORE", fourMinutesLate)), true))).containsExactly(arrival(TEN.plusSeconds(240), true));
         assertThat(arrivals(live(prediction(at("BEFORE", fourMinutesLate)), false))).containsExactly(arrival(TEN.plusSeconds(240), false));
-        assertThat(arrivals(live(prediction(at("BEFORE", null)), true))).containsExactly(arrival(TEN, false));
+    }
+
+    @Test
+    void stopsStillAheadOfTheVehicleStayWhenSofiaLeavesThemOut() { // bus 78: the feed alternates between two halves of the trip
+        LiveData secondHalfOnly = live(prediction(at("AFTER", TEN.plusSeconds(300))), "BEFORE");
+        assertThat(arrivals(secondHalfOnly)).containsExactly(arrival(TEN, true));
+        // At 9:58 the vehicle still hasn't reached BEFORE, where it should have been at 9:55
+        assertThat(arrivals(secondHalfOnly, TEN.minusSeconds(120), scheduled("T", TEN))).containsExactly(arrival(TEN.plusSeconds(180), true));
+        // Not departed yet
+        assertThat(arrivals(live(prediction(at("AFTER", TEN.plusSeconds(300))), false))).containsExactly(arrival(TEN, false));
     }
 
     @Test
@@ -136,7 +164,7 @@ class ArrivalCalculatorTest {
         Instant tomorrow = TEN.plus(Duration.ofDays(1));
         assertThat(arrivals(live(prediction(at("S", TEN.plusSeconds(120))), true), NOW, scheduled("T", tomorrow), scheduled("T", TEN)))
                 .containsExactly(arrival(TEN.plusSeconds(120), true), arrival(tomorrow, false));
-        assertThat(arrivals(live(prediction(at("AFTER", TEN)), true), NOW, scheduled("T", TEN), scheduled("T", tomorrow)))
+        assertThat(arrivals(live(prediction(at("AFTER", TEN)), "AFTER"), NOW, scheduled("T", TEN), scheduled("T", tomorrow)))
                 .containsExactly(arrival(tomorrow, false));
     }
 

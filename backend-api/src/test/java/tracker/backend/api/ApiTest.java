@@ -36,6 +36,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import tracker.backend.TestClock;
 import tracker.backend.gtfs.GtfsZip;
+import tracker.backend.gtfs.ServiceAlert;
 import tracker.backend.gtfs.StopPrediction;
 import tracker.backend.gtfs.TripPrediction;
 import tracker.backend.gtfs.VehiclePosition;
@@ -181,8 +182,27 @@ class ApiTest {
     }
 
     @Test
+    void alertsAreMergedAndShownAtTheirLinesAndStops() throws Exception {
+        when(liveFeeds.current()).thenReturn(new LiveData(Map.of(), Map.of(), List.of(
+                alert("2", "Ремонт", "A1"), alert("1", "Ремонт", "TB2"), alert("3", "Метро", "M1")), null));
+        ok("/api/alerts").andExpect(jsonPath("$[*].id", contains("1", "3")))
+                .andExpect(jsonPath("$[0].effect").value("DETOUR"))
+                .andExpect(jsonPath("$[0].text.bg").value("Ремонт"))
+                .andExpect(jsonPath("$[0].lines[*].name", contains("11", "2")));
+        ok("/api/stops/0007/arrivals").andExpect(jsonPath("$.alerts[*].text.bg", contains("Ремонт")));
+        ok("/api/stops/M7/arrivals").andExpect(jsonPath("$.alerts[*].text.bg", contains("Метро")));
+        ok("/api/lines/A1").andExpect(jsonPath("$.alerts[*].text.bg", contains("Ремонт")));
+    }
+
+    private static ServiceAlert alert(String id, String text, String routeId) {
+        return new ServiceAlert(id, "DETOUR", List.of(), List.of(routeId), List.of(), Map.of(), Map.of("bg", text));
+    }
+
+    @Test
     void unknownStopsLinesAndDirectionsAreNotFound() throws Exception {
         mvc.perform(get("/api/stops/9999/arrivals")).andExpect(status().isNotFound()).andExpect(status().reason(containsString("9999")));
+        mvc.perform(get("/api/stops/9999/stream")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/lines/NOPE/stream")).andExpect(status().isNotFound());
         mvc.perform(get("/api/lines/NOPE")).andExpect(status().isNotFound());
         mvc.perform(get("/api/lines/M1?dir=1")).andExpect(status().isNotFound()); // only runs one way
         mvc.perform(get("/api/lines/A1?dir=x")).andExpect(status().isBadRequest());

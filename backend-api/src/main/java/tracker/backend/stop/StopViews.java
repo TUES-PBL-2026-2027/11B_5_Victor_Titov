@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import tracker.backend.alert.Alerts;
 import tracker.backend.arrival.Arrival;
 import tracker.backend.arrival.ArrivalCalculator;
 import tracker.backend.arrival.ArrivalCalculator.Upcoming;
@@ -35,12 +36,14 @@ public class StopViews {
     private final TimetableRepository timetable;
     private final LiveFeeds liveFeeds;
     private final ArrivalCalculator calculator;
+    private final Alerts alerts;
     private final Clock clock;
 
-    public StopViews(TimetableRepository timetable, LiveFeeds liveFeeds, ArrivalCalculator calculator, Clock clock) {
+    public StopViews(TimetableRepository timetable, LiveFeeds liveFeeds, ArrivalCalculator calculator, Alerts alerts, Clock clock) {
         this.timetable = timetable;
         this.liveFeeds = liveFeeds;
         this.calculator = calculator;
+        this.alerts = alerts;
         this.clock = clock;
     }
 
@@ -60,7 +63,8 @@ public class StopViews {
                 if (arrivals.size() < ARRIVALS_PER_LINE) arrivals.add(u.arrival());
             }
             return new StopView(stop, live.updatedAt(), byLine.entrySet().stream()
-                    .map(e -> new LineArrivals(e.getKey().line(), e.getKey().direction(), e.getValue())).toList());
+                    .map(e -> new LineArrivals(e.getKey().line(), e.getKey().direction(), e.getValue())).toList(),
+                    alerts.atStop(code, live));
         });
     }
 }

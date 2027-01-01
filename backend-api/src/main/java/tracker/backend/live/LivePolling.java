@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -24,16 +25,20 @@ class LivePolling {
     private final LiveFeeds feeds;
     private final TimetableRepository timetable;
     private final TimetableService timetableService;
+    private final ApplicationEventPublisher events;
 
-    LivePolling(LiveFeeds feeds, TimetableRepository timetable, TimetableService timetableService) {
+    LivePolling(LiveFeeds feeds, TimetableRepository timetable, TimetableService timetableService,
+                ApplicationEventPublisher events) {
         this.feeds = feeds;
         this.timetable = timetable;
         this.timetableService = timetableService;
+        this.events = events;
     }
 
     @Scheduled(fixedDelayString = "${live.poll-interval}")
     void pollTrips() {
         feeds.pollTrips();
+        events.publishEvent(new LiveDataUpdated());
     }
 
     @Scheduled(fixedDelayString = "${live.alerts-poll-interval}")

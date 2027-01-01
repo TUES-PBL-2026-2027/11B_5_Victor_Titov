@@ -10,11 +10,11 @@ import java.util.Map;
  * @param effect      GTFS-Realtime effect, e.g. {@code DETOUR}, {@code STOP_MOVED}
  * @param routeIds    affected lines
  * @param stopIds     affected stops; Sofia only names lines so far
- * @param header      title by language code ("bg", "en")
- * @param description full text by language code. HTML from outside: clean it before showing it on a page.
+ * @param title       by language code ("bg", "en")
+ * @param text        full text by language code
  */
 public record ServiceAlert(String id, String effect, List<ActivePeriod> activePeriods, List<String> routeIds,
-                           List<String> stopIds, Map<String, String> header, Map<String, String> description) {
+                           List<String> stopIds, Map<String, String> title, Map<String, String> text) {
 
     /** Either end may be null, meaning open-ended. */
     public record ActivePeriod(Instant start, Instant end) {

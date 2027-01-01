@@ -2,6 +2,7 @@ package tracker.backend.gtfs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 import static org.assertj.core.api.Assertions.within;
 
 import java.time.Instant;
@@ -124,8 +125,8 @@ class GtfsRealtimeParserTest {
             assertThat(a.effect()).isEqualTo("DETOUR");
             assertThat(a.routeIds()).containsExactly("M1");
             assertThat(a.stopIds()).containsExactly("M18");
-            assertThat(a.header()).containsOnlyKeys("bg");
-            assertThat(a.description()).containsOnlyKeys("bg", "en");
+            assertThat(a.title()).containsOnlyKeys("bg");
+            assertThat(a.text()).containsOnly(entry("bg", "Текст"), entry("en", "Text"));
             assertThat(a.isActive(time(NOW - 1))).isFalse();
             assertThat(a.isActive(time(NOW))).isTrue();
             assertThat(a.isActive(time(NOW + 100))).isFalse();

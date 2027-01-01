@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -57,6 +58,28 @@ public class TimetableRepository {
     public Optional<Line> line(String routeId) {
         return jdbc.sql("SELECT route_id, route_short_name, route_type, route_color FROM route WHERE route_id = ?")
                 .param(routeId).query(TimetableRepository::line).optional();
+    }
+
+    public List<Line> linesWithIds(Collection<String> routeIds) {
+        return jdbc.sql("""
+                        SELECT route_id, route_short_name, route_type, route_color FROM route WHERE route_id = ANY (CAST(:ids AS text[]))
+                        ORDER BY route_type, length(route_short_name), route_short_name, route_id
+                        """)
+                .param("ids", routeIds.toArray(String[]::new)).query(TimetableRepository::line).list();
+    }
+
+    /** All lines with trips through this stop, on any day. */
+    public Set<String> routeIdsAtStop(String code) {
+        return jdbc.sql("""
+                        SELECT DISTINCT t.route_id FROM stop s JOIN stop_time st USING (stop_id) JOIN trip t USING (trip_id)
+                        WHERE s.stop_code = ?
+                        """)
+                .param(code).query(String.class).set();
+    }
+
+    /** The ids of the platforms with this code. */
+    public Set<String> stopIds(String code) {
+        return jdbc.sql("SELECT stop_id FROM stop WHERE stop_code = ?").param(code).query(String.class).set();
     }
 
     /** The line's directions (0, 1 or both), each with its most common destination. */

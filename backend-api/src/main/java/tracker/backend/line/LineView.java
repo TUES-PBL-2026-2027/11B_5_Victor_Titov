@@ -3,6 +3,7 @@ package tracker.backend.line;
 import java.time.Instant;
 import java.util.List;
 
+import tracker.backend.alert.AlertView;
 import tracker.backend.arrival.Arrival;
 import tracker.backend.timetable.Line;
 import tracker.backend.timetable.Stop;
@@ -16,7 +17,7 @@ import tracker.backend.timetable.Stop;
  * @param vehicles   the vehicles on the road in this direction
  */
 public record LineView(Line line, int direction, Instant updatedAt, List<Direction> directions, List<StopArrivals> stops,
-                       List<Vehicle> vehicles) {
+                       List<Vehicle> vehicles, List<AlertView> alerts) {
 
     /** @param headsign the usual destination */
     public record Direction(int direction, String headsign) {

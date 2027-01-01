@@ -14,6 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import tracker.backend.alert.Alerts;
 import tracker.backend.arrival.Arrival;
 import tracker.backend.arrival.ArrivalCalculator;
 import tracker.backend.arrival.ArrivalCalculator.Upcoming;
@@ -35,12 +36,14 @@ public class LineViews {
     private final TimetableRepository timetable;
     private final LiveFeeds liveFeeds;
     private final ArrivalCalculator calculator;
+    private final Alerts alerts;
     private final Clock clock;
 
-    public LineViews(TimetableRepository timetable, LiveFeeds liveFeeds, ArrivalCalculator calculator, Clock clock) {
+    public LineViews(TimetableRepository timetable, LiveFeeds liveFeeds, ArrivalCalculator calculator, Alerts alerts, Clock clock) {
         this.timetable = timetable;
         this.liveFeeds = liveFeeds;
         this.calculator = calculator;
+        this.alerts = alerts;
         this.clock = clock;
     }
 
@@ -69,7 +72,7 @@ public class LineViews {
                     directions.entrySet().stream().map(d -> new Direction(d.getKey(), d.getValue())).toList(),
                     timetable.route(routeId, direction, now, stopCode).stream()
                             .map(p -> new StopArrivals(p.stop(), byStop.getOrDefault(p.stopId(), List.of()))).toList(),
-                    vehicles(routeId, direction, live));
+                    vehicles(routeId, direction, live), alerts.ofLine(routeId, live));
         });
     }
 

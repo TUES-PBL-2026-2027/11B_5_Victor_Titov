@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import tracker.backend.gtfs.StopPrediction;
 import tracker.backend.gtfs.TripPrediction;
+import tracker.backend.gtfs.VehiclePosition;
 import tracker.backend.live.LiveData;
 import tracker.backend.timetable.ScheduledArrival;
 import tracker.backend.timetable.TimetableRepository;
@@ -27,7 +28,7 @@ public class ArrivalCalculator {
     public static final Duration MAX_DELAY = Duration.ofHours(3);
     /** A vehicle that should have arrived by now is shown for this long, unless it is reported as arrived. */
     private static final Duration OVERDUE = Duration.ofMinutes(1);
-    /** Predictions don't say which day they are for. Runs of the same trip are a day apart, so this tells them apart. */
+    /** Live data doesn't say which day it is for. Runs of the same trip are a day apart, so this tells them apart. */
     private static final Duration SAME_RUN = Duration.ofHours(12);
 
     /** An arrival together with the timetable entry it comes from. */
@@ -50,55 +51,73 @@ public class ArrivalCalculator {
         Set<String> unlisted = new HashSet<>();
         for (ScheduledArrival s : scheduled) {
             TripPrediction prediction = predictionFor(s, live);
-            if (prediction != null && find(s.stopId(), prediction).isEmpty()) unlisted.add(s.tripId());
+            boolean listed = prediction != null && find(s.stopId(), prediction).isPresent();
+            if (!listed && (prediction != null || vehicleFor(s, live) != null)) unlisted.add(s.tripId());
         }
         Map<String, Map<String, StopTime>> tripTimes = timetable.stopTimes(unlisted);
         return scheduled.stream()
-                .map(s -> upcoming(s, live, tripTimes.getOrDefault(s.tripId(), Map.of()), now))
+                .map(s -> upcoming(s, predictionFor(s, live), vehicleFor(s, live), tripTimes.getOrDefault(s.tripId(), Map.of()), now))
                 .filter(Objects::nonNull)
                 .sorted(Comparator.comparing((Upcoming u) -> u.arrival().trafficTime()).thenComparing(u -> u.arrival().tripId()))
                 .toList();
     }
 
-    private Upcoming upcoming(ScheduledArrival scheduled, LiveData live, Map<String, StopTime> tripTimes, Instant now) {
-        TripPrediction prediction = predictionFor(scheduled, live);
-        GtfsTime gtfs = prediction == null ? new GtfsTime(scheduled.time(), false) : gtfsTime(scheduled, prediction, tripTimes);
+    private Upcoming upcoming(ScheduledArrival scheduled, TripPrediction prediction, VehiclePosition vehicle,
+                              Map<String, StopTime> tripTimes, Instant now) {
+        GtfsTime gtfs = prediction == null && vehicle == null ? new GtfsTime(scheduled.time(), false)
+                : gtfsTime(scheduled, prediction, vehicle, tripTimes, now);
         if (gtfs == null || gtfs.time().isBefore(gtfs.predicted() ? now.minus(OVERDUE) : now)) return null;
 
         Optional<Instant> withTraffic = traffic.predict(scheduled, gtfs.time());
         return new Upcoming(scheduled, new Arrival(scheduled.tripId(), scheduled.headsign(), gtfs.time(),
-                withTraffic.orElse(gtfs.time()), withTraffic.isPresent(),
-                gtfs.predicted() && live.isLive(scheduled.tripId())));
+                withTraffic.orElse(gtfs.time()), withTraffic.isPresent(), gtfs.predicted() && vehicle != null));
     }
 
     /** Null if the vehicle won't come (any more). */
-    private static GtfsTime gtfsTime(ScheduledArrival scheduled, TripPrediction prediction, Map<String, StopTime> tripTimes) {
+    private static GtfsTime gtfsTime(ScheduledArrival scheduled, TripPrediction prediction, VehiclePosition vehicle,
+                                     Map<String, StopTime> tripTimes, Instant now) {
+        if (prediction == null) return unlistedTime(scheduled, List.of(), vehicle, tripTimes, now);
         if (prediction.canceled()) return null;
         Optional<StopPrediction> listed = find(scheduled.stopId(), prediction);
-        if (listed.isEmpty()) return unlistedTime(scheduled, prediction, tripTimes);
+        if (listed.isEmpty()) return unlistedTime(scheduled, prediction.stops(), vehicle, tripTimes, now);
         if (listed.get().skipped()) return null;
         return listed.get().time() != null ? new GtfsTime(listed.get().time(), true) : new GtfsTime(scheduled.time(), false);
     }
 
     /**
-     * The time at a stop the prediction doesn't list. Stops before the listed ones have been passed. Sofia sometimes
-     * also leaves out the last stops of a trip: as the GTFS-Realtime standard says, the delay at the stop before
-     * then applies to them too.
+     * The time at a stop that isn't predicted. Usually the vehicle has passed it, but Sofia's feed sometimes leaves
+     * out the last stops of a trip, all stops up to somewhere in the middle, or the whole trip as it starts. So
+     * what counts is which stop the vehicle is heading to.
      */
-    private static GtfsTime unlistedTime(ScheduledArrival scheduled, TripPrediction prediction, Map<String, StopTime> tripTimes) {
+    private static GtfsTime unlistedTime(ScheduledArrival scheduled, List<StopPrediction> predicted, VehiclePosition vehicle,
+                                         Map<String, StopTime> tripTimes, Instant now) {
+        var timetable = new GtfsTime(scheduled.time(), false);
         StopTime here = tripTimes.get(scheduled.stopId());
-        if (here == null || prediction.stops().isEmpty()) return new GtfsTime(scheduled.time(), false);
-        boolean passed = true;
-        GtfsTime time = new GtfsTime(scheduled.time(), false);
-        for (StopPrediction stop : prediction.stops()) { // in travel order, so the last match is the nearest before this stop
-            StopTime earlier = tripTimes.get(stop.stopId());
-            if (earlier == null || earlier.sequence() > here.sequence()) continue;
-            passed = false;
-            if (stop.time() != null) {
-                time = new GtfsTime(stop.time().plusSeconds(here.arrivalSeconds() - earlier.arrivalSeconds()), true);
-            }
+        if (here == null) return timetable;
+        StopTime next = vehicle == null ? null : tripTimes.get(vehicle.nextStopId());
+        if (next != null && here.sequence() < next.sequence()) {
+            // A vehicle waiting at its first stop is already reported as heading to the second
+            boolean waiting = !scheduled.time().isBefore(now)
+                    && tripTimes.values().stream().noneMatch(t -> t.sequence() < here.sequence());
+            return waiting ? new GtfsTime(scheduled.time(), true) : null;
         }
-        return passed ? null : time;
+
+        // As the GTFS-Realtime standard says, the delay at the nearest predicted stop before this one applies here too
+        StopPrediction before = null;
+        for (StopPrediction stop : predicted) { // in travel order
+            StopTime time = tripTimes.get(stop.stopId());
+            if (stop.time() != null && time != null && time.sequence() < here.sequence()) before = stop;
+        }
+        if (before != null) {
+            int secondsFromThere = here.arrivalSeconds() - tripTimes.get(before.stopId()).arrivalSeconds();
+            return new GtfsTime(before.time().plusSeconds(secondsFromThere), true);
+        }
+        if (vehicle == null) return timetable;
+        if (next == null) return null;
+        // No delay is known, but it is at least the time since the vehicle should have reached its next stop
+        Instant nextScheduled = scheduled.time().minusSeconds(here.arrivalSeconds() - next.arrivalSeconds());
+        Duration late = Duration.between(nextScheduled, now);
+        return new GtfsTime(late.isNegative() ? scheduled.time() : scheduled.time().plus(late), true);
     }
 
     private static Optional<StopPrediction> find(String stopId, TripPrediction prediction) {
@@ -107,11 +126,16 @@ public class ArrivalCalculator {
 
     private static TripPrediction predictionFor(ScheduledArrival scheduled, LiveData live) {
         TripPrediction prediction = live.predictions().get(scheduled.tripId());
-        return prediction != null && isForThisRun(prediction, scheduled) ? prediction : null;
+        return prediction != null && isSameRun(firstTime(prediction), scheduled) ? prediction : null;
     }
 
-    private static boolean isForThisRun(TripPrediction prediction, ScheduledArrival scheduled) {
-        return Duration.between(scheduled.time(), firstTime(prediction)).abs().compareTo(SAME_RUN) < 0;
+    private static VehiclePosition vehicleFor(ScheduledArrival scheduled, LiveData live) {
+        VehiclePosition vehicle = live.vehicles().get(scheduled.tripId());
+        return vehicle != null && isSameRun(vehicle.reportedAt(), scheduled) ? vehicle : null;
+    }
+
+    private static boolean isSameRun(Instant time, ScheduledArrival scheduled) {
+        return Duration.between(scheduled.time(), time).abs().compareTo(SAME_RUN) < 0;
     }
 
     private static Instant firstTime(TripPrediction prediction) {
