@@ -18,7 +18,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** Starts the whole application against a real PostgreSQL in Docker, with the Flyway migrations applied. */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT, properties = "timetable.enabled=false") // no downloads during tests
 @Testcontainers
 class BackendApplicationTest {
 

@@ -9,6 +9,19 @@ spring:
     hikari:
       connection-timeout: 5000   # ms; answer with an error quickly while the database is down
 
+# Sofia Urban Mobility Center data (CC BY 4.0, no API key)
+gtfs:
+  base-url: https://gtfs.sofiatraffic.bg/api/v1
+  connect-timeout: 10s
+  static-read-timeout: 5m        # the whole download of the timetable ZIP (~20 MB)
+
+timetable:
+  enabled: true
+  refresh-interval: 6h           # the ZIP is downloaded this often, but only imported if it changed
+  # Lines filed as trolleybus that actually run electric buses; stored as bus. Same list as the collector's.
+  # 60 = TB35, 73 = TB39, 74 = TB36, 123 = TB24, 288 = TB43, 801 = TB41, E186 = TB46
+  electric-bus-routes: [TB35, TB39, TB36, TB24, TB43, TB41, TB46]
+
 server:
   port: 8081                     # the collector uses 8080
 
