@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: backend-api
+  # Local defaults; overridden by SPRING_DATASOURCE_* env vars in Docker
+  datasource:
+    url: jdbc:postgresql://localhost:5433/backend
+    username: backend
+    password: backend
+    hikari:
+      connection-timeout: 5000   # ms; answer with an error quickly while the database is down
+
+server:
+  port: 8081                     # the collector uses 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: always
