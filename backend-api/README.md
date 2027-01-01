@@ -3,7 +3,7 @@
 Serves live public transport arrivals in Sofia, by stop and by line, to the web app. It has its own
 PostgreSQL database for the timetable and doesn't depend on the collector in `bus-arrival-time-collection`.
 
-**Status:** it keeps Sofia's timetable up to date in its database. It also keeps the latest live data in memory. The API for the web app comes next.
+**Status:** arrivals by stop and by line work. Live updates (Server-Sent Events) and alerts come next.
 
 ## Run
 
@@ -24,6 +24,72 @@ Needs Java 25 and a running Docker, which the tests use to start a temporary Pos
 ```sh
 ./mvnw test
 ```
+
+## API
+
+All requests are `GET`, all responses JSON. Times are ISO 8601 in UTC, so convert them to Europe/Sofia for
+display. Browsers can call the API from pages on any address (limit that with `api.cors-allowed-origins`).
+
+| Request | Returns |
+|---|---|
+| `/api/stops` | every stop: code, name and position |
+| `/api/stops/{code}/arrivals` | the next 5 arrivals of each line at a stop |
+| `/api/lines` | every line that has trips |
+| `/api/lines/{routeId}?dir=0` | a line's stops with their next 3 arrivals, and its vehicles |
+
+- `code` is the 4 digits on the stop's sign (`0744`), or the station id for the metro (`M7`).
+- `routeId` identifies a line. Its `name` doesn't: bus 11 and tram 11 both exist.
+- `dir` is 0 or 1 (default 0). `directions` in the answer lists the ones the line has; circular lines have one.
+- `stop` (optional, e.g. `?dir=1&stop=0744`): some lines have branches. The line view shows the route most trips
+  take that day; with this parameter, it shows one through that stop.
+- An unknown stop, line or direction gives 404.
+
+### Arrivals
+
+`GET /api/stops/2327/arrivals`, shortened:
+
+```json
+{
+  "stop": {"code": "2327", "name": "ХОТЕЛ ПЛИСКА", "lat": 42.6756, "lon": 23.3589},
+  "updatedAt": "2027-01-01T12:54:05Z",
+  "lines": [
+    {
+      "line": {"routeId": "TB39", "name": "73", "type": "BUS", "color": "#27AAE1"},
+      "direction": 1,
+      "arrivals": [
+        {
+          "tripId": "...",
+          "headsign": "Ж.К. ОВЧА КУПЕЛ-2",
+          "gtfsTime": "2027-01-01T13:00:11Z",
+          "trafficTime": "2027-01-01T13:00:11Z",
+          "trafficAdjusted": false,
+          "live": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `gtfsTime` | Sofia's own prediction, or the timetable's time if there is none |
+| `trafficTime` | our prediction with road traffic. Not built yet, so for now it equals `gtfsTime`. |
+| `trafficAdjusted` | whether `trafficTime` is a real traffic prediction |
+| `live` | whether `gtfsTime` comes from a vehicle that is reporting its position |
+| `direction` | open the line with this `dir` |
+| `type` | `BUS`, `TRAM`, `TROLLEYBUS` or `METRO` |
+| `updatedAt` | when the live data was downloaded; `null` if there is none and all times come from the timetable |
+
+Sofia sometimes leaves out the last stops of a trip. Their `gtfsTime` is then the timetable's time plus the delay
+at the last predicted stop, as the GTFS-Realtime standard says.
+
+Arrivals cover the next 24 hours, so late in the evening the list continues with tomorrow's first trips.
+
+### Lines
+
+The line view has the same arrivals under `stops[].arrivals`, in travel order, and the vehicles on the road
+under `vehicles`. A vehicle's `tripId` matches its arrivals, and `nextStopCode` is the stop it is heading to.
 
 ## Timetable
 

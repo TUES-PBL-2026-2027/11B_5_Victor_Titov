@@ -11,12 +11,12 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /** Builds small static GTFS ZIPs for tests. */
-final class TestGtfs {
+public final class TestGtfs {
 
     private final Map<String, String> files = new LinkedHashMap<>();
 
     /** A bus line with one trip each way, and a metro line whose stop 7 has the same code as bus stop 0007. */
-    static TestGtfs small() {
+    public static TestGtfs small() {
         return new TestGtfs()
                 .file("routes.txt", """
                         \uFEFFroute_id,route_short_name,route_long_name,route_type,route_color
@@ -61,22 +61,22 @@ final class TestGtfs {
                         """);
     }
 
-    TestGtfs file(String name, String content) {
+    public TestGtfs file(String name, String content) {
         files.put(name, content);
         return this;
     }
 
-    TestGtfs without(String name) {
+    public TestGtfs without(String name) {
         files.remove(name);
         return this;
     }
 
-    TestGtfs addRow(String name, String row) {
+    public TestGtfs addRow(String name, String row) {
         files.merge(name, row + "\n", String::concat);
         return this;
     }
 
-    Path writeTo(Path file) {
+    public Path writeTo(Path file) {
         try (var zip = new ZipOutputStream(Files.newOutputStream(file))) {
             for (var f : files.entrySet()) {
                 zip.putNextEntry(new ZipEntry(f.getKey()));

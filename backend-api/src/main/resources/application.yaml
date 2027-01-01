@@ -1,6 +1,9 @@
 spring:
   application:
     name: backend-api
+  web:
+    error:
+      include-message: always    # tell API callers why a request was refused
   task:
     scheduling:
       pool:
@@ -35,8 +38,13 @@ live:
   stale-after: 2m                # predictions and vehicles not updated for this long are ignored; the feed itself drops
                                  # vehicles after about 90 s without a report
 
+api:
+  cors-allowed-origins: "*"      # web page addresses allowed to read /api/** from a browser; "*" = any
+
 server:
   port: 8081                     # the collector uses 8080
+  compression:
+    enabled: true                # gzip JSON responses
 
 management:
   endpoints:
