@@ -25,7 +25,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tracker.backend.gtfs.GtfsFeedException;
 import tracker.backend.gtfs.GtfsZip;
 
-@SpringBootTest(webEnvironment = WebEnvironment.NONE, properties = "timetable.enabled=false")
+@SpringBootTest(webEnvironment = WebEnvironment.NONE, properties = {"timetable.enabled=false", "live.enabled=false"})
 @Testcontainers
 class TimetableImporterTest {
 
@@ -35,6 +35,7 @@ class TimetableImporterTest {
 
     @TempDir Path dir;
     @Autowired TimetableImporter importer;
+    @Autowired TimetableRepository timetable;
     @Autowired JdbcClient jdbc;
     @Autowired PlatformTransactionManager transactions;
 
@@ -103,6 +104,13 @@ class TimetableImporterTest {
                 .addRow("stop_times.txt", "west,8:30:00,8:30:00,NOSTOP,3"), "v1");
         assertThat(query("SELECT trip_id FROM trip ORDER BY 1")).containsExactly("east", "metro", "west");
         assertThat(query("SELECT count(*) FROM stop_time")).containsExactly("6");
+    }
+
+    @Test
+    void countsTripsTheTimetableDoesNotHave() {
+        load(TestGtfs.small(), "v1");
+        assertThat(timetable.countUnknownTrips(List.of("east", "west", "new1", "new2"))).isEqualTo(2);
+        assertThat(timetable.countUnknownTrips(List.of())).isZero();
     }
 
     @Test

@@ -3,7 +3,7 @@
 Serves live public transport arrivals in Sofia, by stop and by line, to the web app. It has its own
 PostgreSQL database for the timetable and doesn't depend on the collector in `bus-arrival-time-collection`.
 
-**Status:** it keeps Sofia's timetable up to date in its database. Live data and the API for the web app come next.
+**Status:** it keeps Sofia's timetable up to date in its database. It also keeps the latest live data in memory. The API for the web app comes next.
 
 ## Run
 
@@ -35,6 +35,22 @@ the new one is complete, and it stays in use if the import fails. A failed downl
 there is no timetable 5 minutes after startup, or if it couldn't be checked for a day.
 
 Settings are under `gtfs` and `timetable` in `application.yaml`.
+
+## Live data
+
+Predictions and vehicle positions are downloaded every 15 seconds and alerts every minute, once for all
+users, and kept in memory. The metro has no live data.
+
+- **Live or not:** Sofia also sends predictions for trips that haven't started, which mostly repeat the
+  timetable. Only trips with a vehicle reporting its position count as live.
+- **Outages:** predictions and vehicles that haven't been updated for 2 minutes are ignored, so arrivals fall
+  back to the timetable. It recovers by itself once the feeds work again.
+- **New timetables:** if over 5% of the live trips aren't in the timetable, it is checked early (at most every 15 minutes).
+
+`/actuator/health` shows the number of trips and live trips. It reports `DOWN` if predictions or vehicles
+couldn't be downloaded for 2 minutes or have stopped updating.
+
+Settings are under `live` in `application.yaml`.
 
 ## Database
 

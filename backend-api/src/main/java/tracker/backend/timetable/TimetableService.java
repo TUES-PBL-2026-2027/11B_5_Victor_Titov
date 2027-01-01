@@ -23,7 +23,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import tracker.backend.gtfs.GtfsZip;
-import tracker.backend.gtfs.StaticGtfsClient;
+import tracker.backend.gtfs.GtfsClient;
 
 /**
  * Keeps the timetable in the database up to date. Downloads it at startup and every
@@ -37,6 +37,9 @@ public class TimetableService {
     /** Increase this when the import code changes what it stores, so an unchanged file is imported again. */
     private static final int IMPORT_VERSION = 1;
 
+    /** Least time between checks when {@link #checkSoon()} asks for an early one. */
+    private static final Duration MIN_TIME_BETWEEN_CHECKS = Duration.ofMinutes(15);
+
     /**
      * @param current     the timetable in the database, or null
      * @param lastChecked the last successful comparison with Sofia's timetable, or null
@@ -45,13 +48,14 @@ public class TimetableService {
     public record Status(Instant startedAt, TimetableImport current, Instant lastChecked, String lastError) {
     }
 
-    private final StaticGtfsClient client;
+    private final GtfsClient client;
     private final TimetableImporter importer;
     private final TimetableProperties properties;
     private final Clock clock;
     private volatile Status status;
+    private volatile boolean checkSoon;
 
-    public TimetableService(StaticGtfsClient client, TimetableImporter importer, TimetableProperties properties, Clock clock) {
+    public TimetableService(GtfsClient client, TimetableImporter importer, TimetableProperties properties, Clock clock) {
         this.client = client;
         this.importer = importer;
         this.properties = properties;
@@ -63,16 +67,23 @@ public class TimetableService {
         return status;
     }
 
+    /** Asks for a check before the next planned one, because the live feeds seem to use a newer timetable. */
+    public void checkSoon() {
+        checkSoon = true;
+    }
+
     /** Runs every 5 minutes, so a failed check is retried after 5 minutes. */
     @Scheduled(initialDelay = 0, fixedDelay = 5, timeUnit = TimeUnit.MINUTES)
     void refreshIfDue() {
         Status before = status;
+        Duration interval = checkSoon ? MIN_TIME_BETWEEN_CHECKS : properties.refreshInterval();
         if (before.lastChecked() != null
-                && Duration.between(before.lastChecked(), clock.instant()).compareTo(properties.refreshInterval()) < 0) {
+                && Duration.between(before.lastChecked(), clock.instant()).compareTo(interval) < 0) {
             return;
         }
         try {
             TimetableImport current = refresh(before.current());
+            checkSoon = false;
             status = new Status(before.startedAt(), current, clock.instant(), null);
         } catch (RuntimeException | IOException e) {
             log.warn("Could not update the timetable, will retry in 5 minutes", e);
@@ -83,7 +94,7 @@ public class TimetableService {
     private TimetableImport refresh(TimetableImport current) throws IOException {
         Path file = Files.createTempFile("timetable", ".zip");
         try {
-            client.download(file);
+            client.downloadTimetable(file);
             String fingerprint = fingerprint(file);
             if (current != null && current.fingerprint().equals(fingerprint)) {
                 log.info("The timetable has not changed since {}", current.importedAt());

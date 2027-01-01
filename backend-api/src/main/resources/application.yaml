@@ -1,6 +1,10 @@
 spring:
   application:
     name: backend-api
+  task:
+    scheduling:
+      pool:
+        size: 4                  # so that a timetable import never delays the live feeds
   # Local defaults; overridden by SPRING_DATASOURCE_* env vars in Docker
   datasource:
     url: jdbc:postgresql://localhost:5433/backend
@@ -13,6 +17,7 @@ spring:
 gtfs:
   base-url: https://gtfs.sofiatraffic.bg/api/v1
   connect-timeout: 10s
+  live-read-timeout: 10s         # each live feed (up to ~1 MB)
   static-read-timeout: 5m        # the whole download of the timetable ZIP (~20 MB)
 
 timetable:
@@ -21,6 +26,14 @@ timetable:
   # Lines filed as trolleybus that actually run electric buses; stored as bus. Same list as the collector's.
   # 60 = TB35, 73 = TB39, 74 = TB36, 123 = TB24, 288 = TB43, 801 = TB41, E186 = TB46
   electric-bus-routes: [TB35, TB39, TB36, TB24, TB43, TB41, TB46]
+
+# Live predictions, vehicles and alerts, kept in memory
+live:
+  enabled: true
+  poll-interval: 15s             # predictions and vehicles
+  alerts-poll-interval: 1m
+  stale-after: 2m                # predictions and vehicles not updated for this long are ignored; the feed itself drops
+                                 # vehicles after about 90 s without a report
 
 server:
   port: 8081                     # the collector uses 8080

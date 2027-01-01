@@ -28,7 +28,7 @@ import com.sun.net.httpserver.HttpServer;
 
 import tracker.backend.TestClock;
 import tracker.backend.gtfs.GtfsProperties;
-import tracker.backend.gtfs.StaticGtfsClient;
+import tracker.backend.gtfs.GtfsClient;
 
 /** When the timetable is downloaded and imported, against a real local HTTP server. */
 class TimetableServiceTest {
@@ -68,8 +68,8 @@ class TimetableServiceTest {
 
     private TimetableService service(String... electricBusRoutes) {
         var gtfs = new GtfsProperties("http://127.0.0.1:" + server.getAddress().getPort() + "/api/v1",
-                Duration.ofSeconds(2), Duration.ofSeconds(5));
-        return new TimetableService(new StaticGtfsClient(RestClient.builder(), gtfs), importer,
+                Duration.ofSeconds(2), Duration.ofSeconds(5), Duration.ofSeconds(5));
+        return new TimetableService(new GtfsClient(RestClient.builder(), gtfs), importer,
                 new TimetableProperties(true, Duration.ofHours(6), Set.of(electricBusRoutes)), clock);
     }
 
@@ -127,6 +127,22 @@ class TimetableServiceTest {
         service.refreshIfDue();
         assertThat(service.status().lastError()).isNull();
         assertThat(service.status().lastChecked()).isEqualTo(clock.instant());
+    }
+
+    @Test
+    void canBeAskedToCheckEarlyButNotConstantly() {
+        var service = service();
+        service.refreshIfDue();
+        service.checkSoon();
+        clock.advance(Duration.ofMinutes(10));
+        service.refreshIfDue();
+        assertThat(downloads).isEqualTo(1);
+        clock.advance(Duration.ofMinutes(5));
+        service.refreshIfDue();
+        assertThat(downloads).isEqualTo(2);
+        clock.advance(Duration.ofMinutes(20));
+        service.refreshIfDue();
+        assertThat(downloads).isEqualTo(2); // asked once, so checked once
     }
 
     @Test
